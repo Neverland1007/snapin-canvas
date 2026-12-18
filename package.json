@@ -1,0 +1,26 @@
+{
+  "name": "snapin-canvas",
+  "license": "MIT",
+  "private": true,
+  "dependencies": {
+    "border-beam": "1.4.1",
+    "bot-avatars": "0.2.2",
+    "hls.js": "1.7.5",
+    "markdown-it": "14.3.3",
+    "playwright-core": "1.61.1",
+    "react": "18.3.1",
+    "react-dom": "18.3.1",
+    "voice-glow": "0.5.0"
+  },
+  "devDependencies": {
+    "esbuild": "0.25.12"
+  },
+  "scripts": {
+    "test": "node --test tests/*.test.mjs tests/coach/*.test.mjs",
+    "build:reply": "esbuild src/components/reply-markdown.js --bundle --minify --format=esm --outfile=assets/reply-markdown.js --legal-comments=inline",
+    "build:pin-video": "esbuild node_modules/hls.js/dist/hls.light.mjs --bundle --minify --format=esm --outfile=assets/pin-hls.js --legal-comments=inline",
+    "build:clip": "esbuild src/editor/clip-trimmer.tsx --bundle --minify --format=esm --outfile=assets/clip-trimmer.js --legal-comments=inline",
+    "build:bot": "node scripts/build-bot.mjs"
+  },
+  "version": "0.6.0"
+}

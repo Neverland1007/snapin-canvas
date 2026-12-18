@@ -1,0 +1,33 @@
+node_modules/
+/dist/
+.DS_Store
+*.log
+.env
+.env.*
+.desktop-connection/
+画布资料/
+标志动效/
+/使用指南/
+
+# Local accounts, signing keys and private runtime state
+/.codex/
+/.npmrc
+*.pem
+*.p12
+*.pfx
+*.key
+__pycache__/
+*.pyc
+
+# Removed from the README. Keep the original Yuque exports local.
+/docs/media/update-0.4.3.jpeg
+/docs/media/update-0.5.0.png
+
+# Local artwork kept beside the application. Bundled UI assets live in assets/.
+/*.png
+/*.jpg
+/*.jpeg
+/*.webp
+/*.gif
+/*.mov
+/*.mp4

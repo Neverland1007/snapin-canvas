@@ -1,0 +1,78 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdtemp,rm,readFile} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {projectStorage} from '../../src/backend/project-storage.mjs';
+import {sample} from '../../src/coach/fixtures.mjs';
+import {coachService} from '../../src/coach/service.mjs';
+
+const id='default',scope={id,laneIds:['L01'],days:0};
+async function fixture(t){
+  const root=await mkdtemp(join(tmpdir(),'coach-service-'));
+  t.after(()=>rm(root,{recursive:true,force:true}));
+  const svc=coachService(root,join(root,'reports')),db=projectStorage(root);
+  const {board}=sample();
+  board.lanes=board.lanes.slice(0,2);
+  for(const l of board.lanes)l.kind='real';
+  await db('write',{id,revision:0,name:'合成数据',board});
+  const bytes=()=>readFile(join(root,id+'.json'),'utf8');
+  const {fingerprint}=await svc.handle('preview',scope);
+  return {svc,db,board,bytes,job:{...scope,fingerprint}};
+}
+test('preview, cancellation, duplicate requests and cross-project boundaries',async t=>{
+  const {svc,db,bytes,job}=await fixture(t);
+  const original=await bytes();
+  await assert.rejects(svc.handle('preview',{...scope,laneIds:['missing']}));
+  await assert.rejects(svc.handle('analyze',{...job,days:7}),{status:409});
+  await assert.rejects(svc.handle('analyze',job,AbortSignal.abort()),{name:'AbortError'});
+  assert.deepEqual((await svc.handle('list',{id})).history,[]);
+  const results=await Promise.all([svc.handle('analyze',job),svc.handle('analyze',job)]);
+  assert.equal(results.filter(r=>r.cached).length,1);
+  const {reportId}=results[0];
+  assert.equal(results[1].reportId,reportId);
+  const {report,status}=await svc.handle('read',{id,reportId});
+  assert.equal(report.mode,'local-candidates');
+  assert.equal(report.issues.length,0);
+  assert.equal(report.unresolved[0].code,'correction');
+  assert.deepEqual(status.invalid,[]);
+  const copy=(await db('copy',{id})).meta.id;
+  assert.deepEqual((await svc.handle('list',{id:copy})).history,[]);
+  await assert.rejects(svc.handle('read',{id:copy,reportId}));
+  await assert.rejects(svc.handle('read',{id,reportId:'../feedback'}));
+  await assert.rejects(svc.remove('..'));
+  assert.equal(await bytes(),original);
+});
+test('feedback is reversible, serialized, and cleared independently of project files',async t=>{
+  const {svc,bytes,job}=await fixture(t);
+  const original=await bytes();
+  const {reportId}=await svc.handle('analyze',job);
+  const args={id,reportId,code:'correction',field:'verdict',revision:0,value:'wrong'};
+  const {version}=await svc.handle('list',{id});
+  await assert.rejects(svc.handle('feedback',{...args,code:'unknown'}));
+  const writes=await Promise.allSettled([svc.handle('feedback',args),svc.handle('feedback',args)]);
+  assert.equal(writes.filter(w=>w.reason?.status===409).length,1);
+  await assert.rejects(svc.handle('clear',{id,version}),{status:409});
+  const mark=await svc.handle('feedback',{...args,revision:1,field:'saved',value:true});
+  assert.deepEqual(mark.feedback.correction,{verdict:'wrong',saved:true});
+  await svc.handle('feedback',{...args,revision:2,value:''});
+  const {feedback}=await svc.handle('read',{id,reportId});
+  assert.deepEqual(feedback.correction,{verdict:'',saved:true});
+  await svc.handle('clear',{id,version:(await svc.handle('list',{id})).version});
+  assert.deepEqual((await svc.handle('list',{id})).history,[]);
+  await assert.rejects(svc.handle('feedback',{...args,revision:0}));
+  assert.equal(await bytes(),original);
+});
+test('replacement blocks stale publication and leaves the previous report identifiable',async t=>{
+  const {svc,db,board,job}=await fixture(t);
+  const {reportId}=await svc.handle('analyze',job);
+  const {report}=await svc.handle('read',{id,reportId});
+  board.lanes[0].nodes[3].prompt+='内容有变更。';
+  await db('write',{id,revision:1,board});
+  await assert.rejects(svc.handle('analyze',job),{status:409});
+  await assert.rejects(svc.install(report),{status:409});
+  const {status}=await svc.handle('read',{id,reportId});
+  assert.equal(status.stale,true);
+  assert.deepEqual(status.invalid,['S01-2-1']);
+  assert.equal((await svc.handle('list',{id})).history.length,1);
+});

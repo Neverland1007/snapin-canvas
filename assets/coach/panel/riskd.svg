@@ -1,0 +1,13 @@
+<svg preserveAspectRatio="none" overflow="visible" style="display: block;" width="74" height="72.6667" viewBox="0 0 74 72.6667" fill="none" xmlns="http://www.w3.org/2000/svg">
+<g id="Mask group">
+<mask id="mask0_0_171" style="mask-type:luminance" maskUnits="userSpaceOnUse" x="0" y="0" width="74" height="73">
+<g id="Group">
+<path id="Vector" d="M74 3.8147e-06H2.86102e-06V72.6667H74V3.8147e-06Z" fill="white"/>
+<path id="Vector_2" d="M32.9333 39.2V36.2667C32.9333 35.1881 33.3618 34.1537 34.1244 33.3911C34.8871 32.6284 35.9215 32.2 37 32.2C38.0786 32.2 39.1129 32.6284 39.8756 33.3911C40.6382 34.1537 41.0667 35.1881 41.0667 36.2667V39.2H32.9333Z" fill="black"/>
+</g>
+</mask>
+<g mask="url(#mask0_0_171)">
+<path id="Vector_3" d="M32.9333 39.2V36.2667C32.9333 35.1881 33.3618 34.1537 34.1244 33.3911C34.8871 32.6284 35.9215 32.2 37 32.2C38.0786 32.2 39.1129 32.6284 39.8756 33.3911C40.6382 34.1537 41.0667 35.1881 41.0667 36.2667V39.2H32.9333Z" stroke-width="1.33333" stroke="#EC4899"/>
+</g>
+</g>
+</svg>

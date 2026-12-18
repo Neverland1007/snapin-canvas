@@ -1,0 +1,273 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#0d0d0d"><title>春游海报 · Snapin Canvas</title><link rel="stylesheet" href="style.css"><link rel="stylesheet" href="coach-panel.css"><link rel="stylesheet" href="coach-notes.css"></head>
+<body>
+<div id="boardLoad" role="status"><span id="boardLoadText">正在读取本机工程…</span><button type="button" id="boardRetry" hidden>重新加载</button></div>
+<header>
+  <div class="project">
+    <div class="logo">
+      <button id="projectLogo" type="button" aria-label="显示画布版本" title="显示画布版本">
+        <picture aria-hidden="true">
+          <source media="(prefers-reduced-motion: reduce)" srcset="assets/project-logo-still.svg">
+          <img src="assets/project-logo-motion.svg" width="32" height="32" alt="" draggable="false">
+        </picture>
+      </button>
+      <span id="canvasVersion" role="status" hidden></span>
+    </div>
+    <div class="project-switcher">
+      <button id="projectTitle" type="button" title="编辑项目名称" aria-keyshortcuts="F2">春游海报</button>
+      <input id="projectNameEdit" type="text" maxlength="80" aria-label="项目名称" autocomplete="off" hidden>
+      <button id="projects" type="button" aria-expanded="false" aria-controls="projectMenu" aria-label="切换项目" title="切换项目"><img src="assets/project-chevron.svg" alt=""></button>
+    </div>
+    <section id="projectMenu" class="canvas-menu" aria-label="项目切换" hidden>
+      <div class="project-menu-surface" aria-hidden="true"></div>
+      <div class="menu-caption">项目</div><div id="projectList"></div>
+      <button id="createProject" class="menu-footer">新建画布项目 <span aria-hidden="true">＋</span></button>
+      <div id="projectOptions" class="canvas-menu row-options" role="group" aria-label="项目操作" hidden>
+        <button type="button" id="copyProject">复制项目</button>
+        <button type="button" id="deleteProject">删除项目</button>
+      </div>
+    </section>
+    <div id="stats" class="canvas-info">
+      <button id="conversationToggle" type="button" aria-expanded="false" aria-controls="conversationList"><img src="assets/group-chat.svg" alt=""><span id="laneCount"></span></button>
+      <section id="conversationList" class="canvas-menu" aria-label="画布对话" hidden><div id="conversationRows"></div></section>
+    </div>
+  </div>
+  <div class="head-actions"><small id="storage" role="status">本机保存</small>
+    <div id="coachDock">
+      <button id="coachToggle" type="button" aria-controls="coachPanel" aria-expanded="false" aria-label="蕉你做事" title="蕉你做事">
+        <span class="bot-avatar" aria-hidden="true">
+          <span class="bot-stage"></span>
+          <svg class="co-bulb" width="26" height="26" viewBox="0 0 32 32" fill="none" stroke-linecap="round" stroke-linejoin="round">
+            <defs>
+              <radialGradient id="coachGlass" cx=".34" cy=".28" r=".77">
+                <stop stop-color="#ffffec"/><stop offset=".36" stop-color="#fff696"/>
+                <stop offset=".68" stop-color="#ffda25"/><stop offset=".9" stop-color="#ffad05"/>
+                <stop offset="1" stop-color="#ed7900"/>
+              </radialGradient>
+              <linearGradient id="coachCap">
+                <stop stop-color="#756556"/><stop offset=".28" stop-color="#fff8d8"/>
+                <stop offset=".54" stop-color="#ded7c6"/><stop offset="1" stop-color="#605957"/>
+              </linearGradient>
+            </defs>
+            <path class="co-rays" stroke="#ffe46e" stroke-width="2.1" d="M16 1v2.1M6.5 4.4 8 6m17.5-1.6L24 6M2 14h2.2M30 14h-2.2"/>
+            <path fill="#70543a" d="M13.5 28h5a2.5 2.5 0 0 1-5 0"/>
+            <rect x="12" y="21" width="8" height="8" rx="2.4" fill="url(#coachCap)"/>
+            <path fill="url(#coachGlass)" stroke="#ffdb4b" stroke-width=".6" d="M12 22.5C12 19.7 7.4 19 7.4 13.7a8.6 8.6 0 1 1 17.2 0c0 5.3-4.6 6-4.6 8.8Q16 24 12 22.5Z"/>
+            <path stroke="#c17109" stroke-width="1.35" d="m14.8 22.2-1.9-8.3 3.1 2.4 3.1-2.4-1.9 8.3"/>
+            <path stroke="#fff" stroke-width="2.4" d="M10.8 12q.7-2.7 3.3-3.5"/>
+            <path stroke="#766048" stroke-width="1.2" d="m12 25.8 8-1.1m-7.8 3.2 7.6-1"/>
+          </svg>
+        </span>
+        <span class="co-headline" hidden><strong></strong></span>
+      </button>
+      <button type="button" id="coachLater" aria-label="稍后再看" hidden></button>
+    </div>
+    <input type="file" id="imageFiles" multiple hidden><button id="add">＋ 添加对话</button></div>
+</header>
+<aside id="coachPanel" aria-label="蕉你做事" inert></aside>
+<section id="coachEvidence" aria-label="相关对话" hidden></section>
+<button type="button" id="coachReturn" hidden>← 返回原视角</button>
+<main id="viewport" tabindex="0" aria-label="可平移和缩放的自由画布">
+  <div id="world"><div id="groups"></div><div id="edges" aria-hidden="true"></div><div id="nodes"></div><div id="collections"></div></div>
+  <button id="cutDraftWire" type="button" aria-label="断开草稿连线" hidden>
+    <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="m8.1 8.1 12.4 12.4M8.1 15.9 20.5 3.5"/></svg>
+  </button>
+  <div id="actionMenu" class="popup canvas-menu" role="group" aria-label="节点操作" hidden></div>
+  <article id="sendingNode" hidden></article>
+  <form id="canvasTextEditor" class="popup" aria-label="编辑画布文本" hidden>
+    <textarea id="canvasText" aria-label="文本内容" placeholder="输入文本…" rows="4" maxlength="12000"></textarea>
+    <div class="text-editor-actions">
+      <button id="cancelCanvasText" type="button">取消</button>
+      <button id="saveCanvasText" type="submit">完成</button>
+    </div>
+  </form>
+  <div id="composerFrame" hidden>
+    <canvas id="ultraLight" width="896" height="200" aria-hidden="true"></canvas>
+  <form id="composer" class="popup" hidden><div class="draft-head"><div id="draftRoute"></div><button type="button" id="routeChoice" class="choice-trigger" role="combobox" aria-haspopup="listbox" aria-controls="composerPicker" aria-expanded="false" hidden></button><button type="button" id="dismiss" title="关闭草稿" aria-label="关闭草稿"></button></div><div id="context"></div><input id="draftFiles" type="file" multiple hidden>
+    <label class="sr" for="prompt">创作要求</label>
+    <button type="button" id="draftMode" hidden title="从草稿移除"></button>
+    <div id="promptField">
+      <div id="promptHighlights" aria-hidden="true"><div id="promptMirror"></div><div id="promptMarks"></div></div>
+      <textarea id="prompt" aria-autocomplete="list" aria-controls="skillPicker" rows="3" placeholder="描述你想生成的画面…"></textarea>
+      <div id="predictionLine" hidden><span id="predictionText" aria-hidden="true"></span><button type="button" id="acceptPrediction" tabindex="-1" aria-label="按 Tab 填入 Codex 建议" title="填入 Codex 建议，不会发送">Tab</button></div>
+    </div>
+    <div id="voicePreview" aria-label="语音转写预览" hidden></div>
+    <div class="draft-foot">
+      <button type="button" id="draftAdd" title="添加" aria-label="添加" aria-haspopup="menu" aria-expanded="false" aria-controls="draftTools"></button>
+      <button type="button" id="guideChoice" class="choice-trigger" role="combobox" aria-haspopup="listbox" aria-controls="composerPicker" aria-expanded="false" hidden></button>
+      <select id="guideMode" aria-label="发送方式" hidden>
+        <option value="steer">引导当前任务</option>
+        <option value="next" data-note="当前轮次结束后发送">下一轮发送</option>
+      </select>
+      <button type="button" id="modelChoice" class="choice-trigger" aria-haspopup="dialog" aria-controls="effortPop" aria-expanded="false" hidden>
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8.7 1.8H12L10.6 6h3.3L7 14.2H5.6l.8-4.5H2.1Z"/></svg>
+        <span id="modelChoiceName"></span> <span id="modelChoiceEffort"></span>
+      </button>
+      <select id="textModel" aria-label="模型" hidden><option value="">沿用会话模型</option></select><select hidden aria-label="生成方式" id="engine"><option value="demo">演示模式</option><option value="real">本机 Codex</option></select>
+      <select id="textEffort" aria-label="推理强度" hidden></select>
+      <button type="button" id="promptLibraryToggle" class="prompt-library-toggle" title="提示词" aria-label="提示词" aria-controls="promptLibraryPicker" aria-expanded="false"><img src="assets/prompt-list.svg" alt=""></button>
+      <span id="voiceStatus" role="status" aria-live="polite"></span><button type="button" id="voiceInput" title="语音输入" aria-label="语音输入" aria-pressed="false"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="9" y="2.5" width="6" height="12" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5v4"/></svg></button><button type="submit" id="run" aria-label="生成"></button></div><p id="deliveryIssue" role="alert" hidden></p>
+  </form>
+    <div class="composer-beam" aria-hidden="true"></div><div id="voiceGlow" aria-hidden="true"></div>
+  </div>
+</main>
+<div id="draftTools" class="draft-pop" role="menu" aria-label="添加" hidden>
+  <div class="tool-heading">添加</div>
+  <button data-action="files"><svg viewBox="0 0 20 20"><path d="M15 8v5a5 5 0 0 1-10 0V6a3.5 3.5 0 0 1 7 0v7a2 2 0 0 1-4 0V7"/></svg>文件和文件夹<kbd>⌘U</kbd></button>
+  <button data-action="dia"><svg viewBox="0 0 20 20"><path fill="#f7c953" stroke="none" d="M2 13a8 8 0 1 1 16 0c0 5-4 1-8 1s-8 4-8-1"/></svg>附加 Dia<small>当前标签页链接</small></button>
+  <button data-action="goal"><svg viewBox="0 0 20 20"><path d="M17.5 10a7.5 7.5 0 1 1-8-7.5M14 10a4 4 0 1 1-4-4m0 4 7-8v3h2l-3 2h-3"/></svg>目标<small>设置要持续追求的目标</small></button>
+  <button data-action="plan"><svg viewBox="0 0 20 20"><path d="M8 17h4M8 14c0-3-3-3-3-7a5 5 0 1 1 10 0c0 4-3 4-3 7ZM1 8h1m16 0h1M3 2l1 1m12 0 1-1"/></svg>计划模式<small>开启计划模式</small></button>
+  <button data-action="record"><svg viewBox="0 0 20 20"><circle cx="10" cy="10" r="8"/><circle cx="10" cy="10" r="4" fill="currentColor"/></svg>录制技能<small>录屏并附加到草稿</small></button>
+  <button data-action="draw"><svg viewBox="0 0 20 20" stroke="#55d4bb"><path d="M2 11C16-7 19 2 8 11S6 19 12 13s5-1 3 2-1 4 4 0"/></svg>绘图<small>绘制草图</small></button>
+  <div class="tool-heading">插件</div><div id="draftPlugins"></div>
+</div>
+<div id="draftSources" class="draft-pop" role="menu" aria-label="文件和文件夹" hidden>
+  <button data-action="chooseFiles">添加文件<small>图片、文档、音频和视频</small></button>
+  <button data-action="chooseFolder">添加文件夹<small>选择本机目录并引用路径</small></button>
+</div>
+<div id="effortPop" class="draft-pop" role="dialog" aria-label="模型与推理强度" hidden>
+  <button type="button" id="effortFast" aria-pressed="false" aria-label="本轮加速，会增加用量" title="本轮加速，会增加用量"><svg viewBox="0 0 20 20"><path d="M12 2 3.5 11h6L8 18l8.5-10h-6Z"/></svg></button>
+  <output for="effortRange" id="effortName"></output>
+  <button type="button" id="effortModel" class="choice-trigger" role="combobox" aria-haspopup="listbox" aria-controls="composerPicker" aria-expanded="false"><span></span></button>
+  <button type="button" id="effortReset" aria-label="重置模型、强度和加速" title="重置模型、强度和加速"><svg viewBox="0 0 20 20"><path d="M3 4v5h5M3 9a7 7 0 1 1 1 5"/></svg></button>
+  <div class="effort-rail"><div class="effort-fill"></div><div id="effortDots"></div><input type="range" id="effortRange" aria-label="推理强度" min="1" step="1"></div>
+</div>
+<dialog id="draftAction">
+  <form method="dialog">
+    <strong id="actionName"></strong>
+    <div id="goalFields"><textarea id="draftObjective" rows="4" placeholder="说明要达成的结果和完成标准" maxlength="4000"></textarea>
+    <p>发送消息时才启动持续目标，可能消耗额外用量。可在 Codex 中暂停或结束。</p></div>
+    <div id="drawingFields"><canvas id="draftPaper" width="1440" height="900"></canvas>
+      <div class="paper-tools"><input id="inkColor" type="color" value="#222222" aria-label="画笔颜色"><button type="button" id="undoInk">撤销</button><button type="button" id="clearInk">清空</button></div>
+    </div>
+    <div id="recordFields"><p id="recordNote"></p></div>
+    <div class="action-end"><button value="cancel">取消</button><button id="actionAccept" value="ok">添加</button></div>
+  </form>
+</dialog>
+<div id="skillPicker" role="listbox" aria-label="本机技能" hidden><div class="picker-surface" aria-hidden="true"></div><div id="skillChoices" class="picker-options" role="presentation"></div></div>
+<div id="composerPicker" role="listbox" hidden><div class="picker-surface" aria-hidden="true"></div><div id="composerChoices" class="picker-options" role="presentation"></div></div>
+<div id="referencePreview" aria-hidden="true" hidden><div class="picker-surface"></div><img alt=""></div>
+<section id="promptLibraryPicker" aria-labelledby="promptPickerTitle" hidden inert>
+  <div class="prompt-picker-panel">
+    <div class="prompt-picker-content">
+      <div class="prompt-picker-heading"><h2 id="promptPickerTitle">Prompts</h2></div>
+      <input id="promptPickerSearch" class="prompt-control" type="search" aria-label="搜索提示词" placeholder="Search" autocomplete="off">
+    <div id="promptPickerCategories" class="prompt-category-strip" aria-label="提示词分类" role="group"></div>
+      <div id="promptPickerResults" aria-label="可调用的提示词"></div>
+      <div class="prompt-picker-actions">
+        <button type="button" id="promptPickerNew"><img src="assets/prompt-quick-add.svg" alt="">新增</button>
+        <button type="button" id="promptPickerManage"><img src="assets/prompt-manage.svg" alt="">管理</button>
+      </div>
+    </div>
+  </div>
+</section>
+
+<aside id="assetPanel" aria-label="资产库" aria-hidden="true" inert>
+  <div class="asset-heading">
+    <button id="assetBack" type="button" aria-label="收起资产库" title="收起资产库">
+      <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 8H2m5 5L2 8l5-5"/></svg>
+    </button>
+    <h2 id="libraryHeading">Assets</h2>
+    <button id="pinCollect" class="asset-menu-trigger" type="button" hidden>加入画布</button>
+    <button id="assetUpload" class="asset-menu-trigger" type="button" aria-label="上传文件" title="上传文件">
+      <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 12V2.5m-4 4 4-4 4 4M2.5 12v5.5h15V12"/></svg>
+    </button>
+  </div>
+  <div class="asset-toolbar">
+    <svg width="0" height="0" aria-hidden="true" style="position:absolute"><defs>
+      <symbol id="asset-grid-icon" viewBox="0 0 20 20"><g fill="none" stroke="currentColor" stroke-width="1.7"><rect x="2.5" y="2.5" width="6" height="6" rx="1.5"/><rect x="11.5" y="2.5" width="6" height="6" rx="1.5"/><rect x="2.5" y="11.5" width="6" height="6" rx="1.5"/><rect x="11.5" y="11.5" width="6" height="6" rx="1.5"/></g></symbol>
+      <symbol id="asset-list-icon" viewBox="0 0 20 20"><path d="M7 4h10M7 10h10M7 16h10M3 4h.1M3 10h.1M3 16h.1" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
+    </defs></svg>
+    <button id="assetCategoryButton" class="asset-menu-trigger" aria-haspopup="menu" aria-expanded="false" aria-controls="assetCategoryMenu" title="资产分类"><span>全部</span><img alt="" src="assets/project-chevron.svg"></button>
+    <div id="assetCategoryMenu" class="asset-options" role="menu" aria-label="资产分类" hidden><span class="menu-backplate" aria-hidden="true"></span>
+      <button role="menuitemradio" tabindex="-1" data-category="all" aria-checked="true">全部</button>
+      <button role="menuitemradio" tabindex="-1" data-category="image" aria-checked="false">图片</button>
+      <button role="menuitemradio" tabindex="-1" data-category="output" aria-checked="false">产物</button>
+      <button role="menuitemradio" tabindex="-1" data-category="prompt" aria-checked="false">Prompt</button>
+    </div>
+    <button id="assetLayoutButton" class="asset-menu-trigger" aria-label="布局方式" title="布局方式" aria-haspopup="menu" aria-expanded="false" aria-controls="assetLayoutMenu"><svg aria-hidden="true"><use href="#asset-grid-icon"/></svg></button>
+    <div id="assetLayoutMenu" class="asset-options" role="menu" aria-label="布局方式" hidden><span class="menu-backplate" aria-hidden="true"></span>
+      <div class="asset-menu-caption" aria-hidden="true">布局方式</div>
+      <button role="menuitemradio" tabindex="-1" data-layout="list" aria-checked="false"><svg aria-hidden="true"><use href="#asset-list-icon"/></svg>列表视图</button>
+      <button role="menuitemradio" tabindex="-1" data-layout="grid" aria-checked="true"><svg aria-hidden="true"><use href="#asset-grid-icon"/></svg>宫格视图</button>
+    </div>
+  </div>
+  <label class="asset-search"><img alt="" draggable="false" src="data:image/svg+xml,%3Csvg%20preserveAspectRatio%3D%22none%22%20overflow%3D%22visible%22%20style%3D%22display%3A%20block%3B%22%20width%3D%2215.3333%22%20height%3D%2215.3333%22%20viewBox%3D%220%200%2015.3333%2015.3333%22%20fill%3D%22none%22%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%3E%0A%3Cg%20id%3D%22Group%22%3E%0A%3Cpath%20id%3D%22Vector%22%20d%3D%22M11.8333%206.41667C11.8333%209.40821%209.40821%2011.8333%206.41667%2011.8333C3.42512%2011.8333%201%209.40821%201%206.41667C1%203.42512%203.42512%201%206.41667%201C9.40821%201%2011.8333%203.42512%2011.8333%206.41667Z%22%20stroke-width%3D%222%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%20stroke%3D%22%23939393%22%2F%3E%0A%3Cpath%20id%3D%22Vector_2%22%20d%3D%22M11%2011L14.3333%2014.3333%22%20stroke-width%3D%222%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%20stroke%3D%22%23939393%22%2F%3E%0A%3C%2Fg%3E%0A%3C%2Fsvg%3E"><input id="assetSearch" type="search" placeholder="搜索资产…" aria-label="搜索资产"></label>
+  <div id="assetPromptCategories" class="prompt-category-strip" aria-label="资产提示词分类" role="group" hidden></div>
+  <div id="assetStatus" role="status" hidden></div><div id="assetResults" aria-label="资产列表"></div>
+  <section id="pinPanel" aria-label="Pinterest 浏览" hidden>
+    <form id="pinSearch" class="asset-search" role="search"><input type="search" aria-label="搜索 Pinterest 或粘贴 Pin 链接" placeholder="搜索 Pinterest 或粘贴 Pin 链接" autocomplete="off"></form>
+    <div id="pinStage"><canvas id="pinFrame" aria-label="Pinterest 网页" hidden></canvas><textarea id="pinInput" aria-label="与 Pinterest 网页交互" autocomplete="off" autocapitalize="off" spellcheck="false"></textarea>
+      <div id="pinFeedback"><span id="pinStatus" role="status"></span><button type="button" id="pinResume" class="dialog-secondary" hidden>手动返回</button><button type="button" id="pinRetry" class="dialog-secondary" hidden>重试</button><a id="pinOriginal" class="dialog-secondary" target="_blank" rel="noopener noreferrer" hidden>在 Chrome 打开</a></div>
+    </div>
+  </section>
+  <div id="assetResize" role="separator" aria-orientation="vertical" aria-label="调整资产库宽度" aria-controls="assetPanel" tabindex="0" title="拖动调整资产库宽度"></div>
+  <template id="assetFileIcon"><img alt="" draggable="false" src="data:image/svg+xml,%3Csvg%20preserveAspectRatio%3D%22none%22%20overflow%3D%22visible%22%20style%3D%22display%3A%20block%3B%22%20width%3D%2212.3333%22%20height%3D%2216.5%22%20viewBox%3D%220%200%2012.3333%2016.5%22%20fill%3D%22none%22%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%3E%0A%3Cg%20id%3D%22Group%22%3E%0A%3Cpath%20id%3D%22Vector%22%20d%3D%22M0.75%200.75H7.41667L11.5833%204.91667V15.75H0.75V0.75Z%22%20stroke-width%3D%221.5%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%20stroke%3D%22%23939393%22%2F%3E%0A%3Cpath%20id%3D%22Vector_2%22%20d%3D%22M7.41667%200.75V5.75H11.5833M4.08333%209.08333H8.25M4.08333%2012.4167H8.25%22%20stroke-width%3D%221.5%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%20stroke%3D%22%23939393%22%2F%3E%0A%3C%2Fg%3E%0A%3C%2Fsvg%3E"></template>
+</aside>
+<div id="promptAssetMenu" class="canvas-menu" role="menu" aria-label="Prompt 操作" hidden><button type="button" role="menuitem">从提示词库删除</button></div>
+<div class="bottom"><nav aria-label="画布工具"><button aria-controls="assetPanel" id="pinterestToggle" type="button" title="浏览 Pinterest" aria-label="浏览 Pinterest" aria-expanded="false"><svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .8a11.2 11.2 0 0 0-4.08 21.63c-.05-.9-.01-1.99.22-2.97l1.44-6.13s-.36-.73-.36-1.81c0-1.7.99-2.98 2.23-2.98 1.05 0 1.56.79 1.56 1.74 0 1.06-.68 2.64-1.02 4.1-.3 1.22.6 2.21 1.8 2.21 2.17 0 3.84-2.29 3.84-5.59 0-2.93-2.11-4.98-5.12-4.98-3.48 0-5.53 2.61-5.53 5.31 0 1.05.4 2.17.91 2.78.1.12.11.22.09.35l-.35 1.41c-.05.23-.17.28-.4.17-1.54-.72-2.5-2.96-2.5-4.77 0-3.89 2.82-7.46 8.13-7.46 4.27 0 7.59 3.04 7.59 7.1 0 4.23-2.67 7.65-6.38 7.65-1.24 0-2.42-.64-2.82-1.4l-.77 2.92c-.28 1.07-1.03 2.41-1.53 3.23A11.2 11.2 0 1 0 12 .8Z"/></svg></button><button id="assetToggle" title="资产库" aria-label="资产库" aria-controls="assetPanel" aria-expanded="false"><span class="asset-folder"><img alt="" draggable="false" src="data:image/svg+xml,%3Csvg%20preserveAspectRatio%3D%22none%22%20overflow%3D%22visible%22%20style%3D%22display%3A%20block%3B%22%20width%3D%2218%22%20height%3D%2214%22%20viewBox%3D%220%200%2018%2014%22%20fill%3D%22none%22%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%3E%0A%3Cg%20id%3D%22folder%22%3E%0A%3Cpath%20id%3D%22Vector%22%20d%3D%22M2.4%200.9H5.5L8%204.3H15.6C16.43%204.3%2017.1%204.97%2017.1%205.8V11.6C17.1%2012.43%2016.43%2013.1%2015.6%2013.1H2.4C1.57%2013.1%200.9%2012.43%200.9%2011.6V2.4C0.9%201.57%201.57%200.9%202.4%200.9Z%22%20stroke-width%3D%221.8%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%20stroke%3D%22%23939393%22%2F%3E%0A%3C%2Fg%3E%0A%3C%2Fsvg%3E"><img alt="" draggable="false" src="data:image/svg+xml,%3Csvg%20preserveAspectRatio%3D%22none%22%20overflow%3D%22visible%22%20style%3D%22display%3A%20block%3B%22%20width%3D%226.4%22%20height%3D%226.4%22%20viewBox%3D%220%200%206.4%206.4%22%20fill%3D%22none%22%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%3E%0A%3Cg%20id%3D%22sparkle%22%3E%0A%3Cpath%20id%3D%22Vector%22%20d%3D%22M3.2%200.6L4%202.4L5.8%203.2L4%204L3.2%205.8L2.4%204L0.6%203.2L2.4%202.4L3.2%200.6Z%22%20stroke-width%3D%221.2%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%20stroke%3D%22%23939393%22%2F%3E%0A%3C%2Fg%3E%0A%3C%2Fsvg%3E"></span></button><button id="pointer" class="active" title="选择和拖动节点 (V)" aria-label="选择和拖动节点"><img src="assets/tool-pointer.svg" alt=""></button><button id="hand" title="抓手 (H，或按住空格)" aria-label="抓手平移"><img src="assets/tool-hand.svg" alt=""></button><button id="textTool" title="文本 (T)" aria-label="文本" aria-pressed="false"><img src="assets/tool-text.svg" alt=""></button><i></i><button id="blank" title="添加到画布" aria-label="添加到画布" aria-expanded="false" aria-controls="insertMenu">＋</button></nav><div id="insertMenu" class="canvas-menu" hidden><span class="menu-backplate" aria-hidden="true"></span><button id="newNode">新建生成节点</button><button id="addImages">导入图片或文件</button></div>
+<div id="botStatus" role="region" aria-label="会话通知" hidden><div class="bot-stack"></div></div>
+<span id="coachAnnouncement" class="sr" role="status"></span>
+<template id="botTemplate">
+  <button type="button" class="bot-pill" aria-keyshortcuts="Escape">
+    <span class="bot-row"><span class="bot-avatar" aria-hidden="true"><img src="assets/bot-ghost.png" alt="" draggable="false"><span class="bot-stage"></span></span>
+    <span class="bot-copy"><strong></strong><small class="bot-activity" aria-hidden="true"></small></span></span>
+    <span class="bot-label sr"></span>
+  </button>
+</template>
+<span id="botAnnouncement" class="sr" role="status"></span>
+<div class="zoom-tools"><button id="tidyBoard" type="button" aria-label="一键整理" title="一键整理画布"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="2" y="2" width="4.5" height="4.5" rx="1"/><rect x="9.5" y="2" width="4.5" height="4.5" rx="1"/><rect x="2" y="9.5" width="4.5" height="4.5" rx="1"/><rect x="9.5" y="9.5" width="4.5" height="4.5" rx="1"/></svg><span>一键整理</span></button><i></i><button id="zoomOut" aria-label="缩小">−</button><button id="zoom" title="恢复 100%">100%</button><button id="zoomIn" aria-label="放大">＋</button><i></i><button id="fit" title="适应画布 (F)">适应画布</button></div></div>
+<dialog id="modal" aria-labelledby="dialogTitle"><div class="dialog-head"><h2 id="dialogTitle"></h2><button id="close" aria-label="关闭">×</button></div><div id="dialogBody"></div></dialog>
+<dialog id="promptLibraryDialog" aria-labelledby="promptLibraryTitle">
+  <div class="dialog-head prompt-dialog-heading">
+    <h2 id="promptLibraryTitle"><img src="assets/prompt-list.svg" alt="">Prompts</h2>
+    <button type="button" id="promptManagerNew" class="prompt-icon-button"><img src="assets/prompt-dialog-add.svg" alt="">新增</button>
+    <button type="button" id="promptManagerClose" class="prompt-icon-button" aria-label="关闭"><img src="assets/prompt-close.svg" alt=""></button>
+  </div>
+  <div class="prompt-manager-body">
+    <section class="prompt-manager-categories" aria-label="分类">
+      <div class="prompt-category-heading"><span>分类</span><button type="button" id="promptCategoryNew" class="prompt-icon-button" title="新增分类" aria-label="新增分类"><img src="assets/prompt-category-add.svg" alt=""></button></div>
+      <form id="promptCategoryForm" hidden>
+        <input id="promptCategoryName" class="prompt-control" maxlength="40" placeholder="分类名称" aria-label="分类名称" required>
+        <div><button type="button" id="promptCategoryCancel" aria-label="取消"><span>取消</span></button><button type="submit" id="promptCategorySave" aria-label="添加"><span>添加</span></button></div>
+      </form>
+      <div id="promptManagerCategories"></div>
+    </section>
+    <section class="prompt-manager-list" aria-label="提示词列表">
+      <input id="promptManagerSearch" class="prompt-control" type="search" placeholder="搜索提示词…" aria-label="搜索提示词" autocomplete="off">
+      <div id="promptManagerResults"></div>
+    </section>
+    <div class="prompt-manager-detail">
+      <p id="promptManagerEmpty" class="prompt-empty">请选择提示词，或点击「新增」。</p>
+      <form id="promptEditor" hidden>
+        <label>标题<input id="promptTitle" class="prompt-control" maxlength="120" required></label>
+        <label for="promptCategoryChoice">分类
+          <button id="promptCategoryChoice" type="button" class="choice-trigger prompt-control" role="combobox" aria-haspopup="listbox" aria-controls="composerPicker" aria-expanded="false"></button>
+        </label>
+        <select id="promptCategory" aria-label="分类" hidden></select>
+        <label class="prompt-content-field">提示词内容<textarea id="promptContent" class="prompt-control" required></textarea></label>
+        <div class="prompt-editor-actions">
+          <button type="button" id="promptDelete">删除</button>
+          <button type="submit" id="promptSave">保存</button>
+        </div>
+      </form>
+      <p id="promptManagerMessage" role="status" hidden></p>
+    </div>
+  </div>
+  <div id="promptCategoryOptions" class="canvas-menu row-options" role="menu" aria-label="分类操作" hidden>
+    <button type="button" role="menuitem" id="promptCategoryRename">重命名</button>
+    <button type="button" role="menuitem" id="promptCategoryDelete">删除分类</button>
+  </div>
+</dialog>
+<dialog id="promptCategoryConfirm" class="canvas-confirm-dialog" aria-labelledby="promptCategoryConfirmTitle" aria-describedby="promptCategoryConfirmText">
+  <h2 id="promptCategoryConfirmTitle">删除分类</h2>
+  <p id="promptCategoryConfirmText"></p>
+  <form id="promptCategoryDeleteForm">
+    <button type="button" id="promptCategoryKeep" autofocus>取消</button>
+    <button type="submit" id="promptCategoryConfirmDelete">删除分类</button>
+  </form>
+  <p id="promptCategoryConfirmStatus" role="status" hidden></p>
+</dialog>
+<div id="toast" role="status" aria-live="polite"></div>
+<script type="module" src="src/frontend/app.js"></script><script type="module" src="assets/bot-avatar.js"></script></body></html>

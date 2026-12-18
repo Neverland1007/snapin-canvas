@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none';style-src 'unsafe-inline';script-src 'unsafe-inline'">
+<title>蕉你做事 · 跨业务原始输出对比</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#121315;color:#eeeef1;font:15px/1.7 -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif;color-scheme:dark;--mute:#a5a9b2;--green:#8ce0b5;--blue:#b6d7ff;--edge:#36383d}
+main{max-width:1190px;margin:0 auto;padding:36px 32px 60px}
+h1,h2,h3,p{margin:0}h1{font-size:clamp(24px,3.5vw,34px);letter-spacing:-.4px;line-height:1.35;margin:5px 0 8px}h2{font-size:17px}h3{font-size:19px;line-height:1.5;margin:12px 0}
+small,summary,footer,.muted,.meta{color:var(--mute);font-size:13px}
+.tag{color:var(--green);font-size:13px;letter-spacing:.09em;font-weight:600}
+header,.bar,.row,.meta{display:flex;align-items:center;gap:12px;justify-content:space-between;flex-wrap:wrap}
+header{align-items:flex-end}
+button,summary{cursor:pointer}button{font:inherit;border:0;background:none;color:#bfc2cb;transition:background .16s,color .16s;font-size:14px;padding:7px 14px;border-radius:10px}
+button:hover,button[aria-pressed=true]{background:#36383d;color:#fff}
+button:focus-visible,summary:focus-visible{outline:2px solid var(--blue);outline-offset:3px}
+.switch{background:#090a0d;border:1px solid #282a2e;border-radius:13px;padding:4px;display:flex}
+.stats{display:grid;grid-template-columns:repeat(5,1fr);margin:26px 0 16px;background:#1d1e21;border-radius:18px;padding:19px 0;border:1px solid #2e3034}
+.stats>div{padding:0 24px;border-right:1px solid var(--edge)}.stats>div:last-child{border:0}.stats b{font-size:23px;font-variant-numeric:tabular-nums}
+.stats span{color:var(--mute);font-size:20px;margin-right:10px}
+.stats i{font-size:16px;font-style:normal;margin-right:10px;color:#757b87}
+#scope{font-size:14px;color:#c6c9d1}
+nav{display:flex;flex-wrap:wrap;gap:6px;margin:25px 0 18px;padding-bottom:18px;border-bottom:1px solid var(--edge)}
+nav button{background:#202125;padding:7px 13px}nav button[aria-pressed=true]{background:#dcecff;color:#0d223a;font-weight:600}
+summary:hover{color:white}
+#input{border-radius:14px;background:#1c1d20;padding:13px 18px;margin-bottom:22px}
+#input summary{font-size:14px;color:#dde0e8}
+#input p{display:grid;grid-template-columns:60px auto;justify-content:start;margin-top:8px;font-size:14px}
+#input>div{padding:10px 0}
+#input>div+div{border-top:1px solid var(--edge)}
+#input strong{color:var(--blue);font-size:13px;padding-top:1px}
+#input p:nth-child(even) strong{color:var(--green)}
+#input p:nth-child(even){color:#c2c5ce}
+.bar{margin:0 0 12px}
+#sections button{padding:5px 12px}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+section{min-width:0}.row{padding:0 4px 10px}section:last-child h2{color:var(--green)}
+article{background:#202125;border:1px solid #34353a;border-radius:20px;padding:20px 22px;margin-bottom:14px}
+section:last-child article{background:#1c2323;border-color:#334540}article.out,section:last-child article.out{background:#18191c;border:1px dashed #494b52}
+article p{color:#c7cad1;overflow-wrap:anywhere;line-height:1.78}
+article p+p{margin-top:6px}
+.copy{padding:14px 16px;background:#131518;border-radius:12px;margin:16px 0 0;color:var(--blue)}
+.copy small{display:block;margin-bottom:5px}
+.status{color:var(--green);font-weight:600}.out .status{color:#edb281}
+details.check{margin-top:12px}.check p{font-size:14px;margin-top:5px}
+pre{padding:14px;background:#101113;border-radius:10px;font:12px/1.7 monospace;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;max-height:460px}
+.source{margin:6px 3px}
+footer{margin-top:26px;padding-top:18px;border-top:1px solid var(--edge)}
+@media(max-width:850px){main{padding:24px 16px}.stats>div{padding:0 12px}.stats b,.stats span{font-size:18px}.stats i,.stats span{margin-right:5px}.grid{gap:12px}article{padding:15px}}
+@media(max-width:660px){.grid{grid-template-columns:1fr;gap:19px}.stats{padding:12px 0}.stats>div{padding:0 3px;text-align:center}.stats b,.stats span{font-size:16px}.stats small{font-size:11px}.stats i,.stats span{margin-right:2px}.stats i{font-size:12px}nav button{font-size:13px;padding:6px 9px}button{padding:6px 10px}.bar{gap:8px}h3{font-size:18px}}
+</style>
+<main>
+<header>
+<div><div class="tag">蕉你做事　 /　跨业务验收</div><h1>同一段对话，教练给了什么建议？</h1>
+<p class="muted" id="subtitle"></p></div>
+<div class="switch" id="modes" aria-label="对比方式"><button data-mode="after">新旧版各跑一次</button><button data-mode="recheck">旧稿重新复核</button></div>
+</header>
+<div id="stats" class="stats"></div>
+<p id="scope"></p>
+<nav id="scenes" aria-label="业务场景"></nav>
+<details id="input" open></details>
+<div class="bar"><h2 id="name"></h2>
+<div class="switch" id="sections" aria-label="查看内容"><button data-page="panel">建议</button><button data-page="notebook">教练笔记</button><button data-page="review">成长回顾</button></div></div>
+<div class="grid" id="result" aria-live="polite"></div>
+<footer>每个场景使用独立的空白项目。合成对话只用于验证通用逻辑，不能代表团队的实际命中率。灰色虚线框保留了未展示的初稿。提醒候选还需经过实际应用的提醒策略。成长回顾展示本轮选中的关注点，各场景分别统计。<br>页面按模型字段原文排版，状态说明取自程序记录。展开每列下方的原始 JSON 可核对完整返回。数据全部内嵌，离线可读。</footer>
+</main>
+<script id="source" type="application/json"><!--DATA--></script>
+<script>
+const el=id=>document.getElementById(id);
+const {totals,cases}=JSON.parse(el('source').textContent);
+const esc=x=>String(x??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
+let mode='after',page='panel',index=0;
+el('subtitle').textContent=cases.length+' 组合成对话 · 实际 Codex 输出 · 无人工改稿';
+el('scenes').innerHTML=cases.map(({input:s},i)=>'<button data-scene="'+i+'">'+esc(s.name)+'</button>').join('');
+function showInput(){
+  const {name,lanes}=cases[index].input;
+  el('name').textContent=name;
+  el('input').innerHTML='<summary>输入原文　'+lanes.length+' 段对话</summary>'+lanes.map(lane=>'<div>'+lane.map(([a,b])=>'<p><strong>用户</strong>'+esc(a)+'</p><p><strong>Agent</strong>'+esc(b)+'</p>').join('')+'</div>').join('');
+}
+function textBlock(x){return x?'<p>'+esc(x)+'</p>':''}
+function advice(f,i,data,votes){
+  const shown=data.panel.find(p=>p.title===f.title&&p.audience===f.audience);
+  const vote=votes.find(v=>v.key==='C'+i);
+  const state=shown?(shown.quiet?'仅自查 · 不推送':shown.push?'展示 · 提醒候选':'展示'):
+    !vote?'初筛未通过':vote.reason==='overreach'?'复核未通过 · 超出可验证范围':'未展示 · '+vote.reason;
+  return '<article class="'+(shown?'':'out')+'"><div class="meta"><span>'+(f.audience==='me'?'给我的建议':'改进 Agent')+'</span><span class="status">'+esc(state)+'</span></div><h3>'+esc(f.title)+'</h3>'+textBlock(f.why)+textBlock(f.diagnosis.impact)+
+    '<div class="copy"><small>'+(f.audience==='me'?'下次可以这样说':'让 Agent 这样做')+'</small>'+esc(f.prompt)+'</div>'+
+    (f.verify?'<details class="check"><summary>如何检查</summary>'+textBlock(f.verify)+'</details>':'')+'</article>';
+}
+function note(n){return '<article><div class="meta">可复用的方法</div><h3>'+esc(n.title)+'</h3>'+textBlock(n.why)+'<div class="copy">'+esc(n.prompt)+'</div>'+(n.example?'<details class="check"><summary>换个场景</summary>'+textBlock(n.example)+'</details>':'')+'</article>'}
+function source(label,raw){return raw?'<details class="source"><summary>'+label+' · 原始 JSON</summary><pre>'+esc(raw)+'</pre></details>':''}
+function column(key){
+  const data=cases[index][key],{findings}=JSON.parse(data.raw),votes=data.reviewRaw?JSON.parse(data.reviewRaw).decisions:[];
+  const label={before:'优化前',after:'优化后',recheck:'旧稿 · 新版筛选和复核'}[key];
+  const items=page==='panel'?findings.map((f,i)=>advice(f,i,data,votes)):page==='notebook'?data.notebook.map(note):
+    data.review.map(focus=>'<article><div class="meta">选中的关注点</div><h3>'+esc(focus)+'</h3></article>');
+  const empty={panel:'模型没有提出建议',notebook:'没有收录笔记',review:'本轮没有入选的关注点'}[page];
+  return '<section><div class="row"><h2>'+label+'</h2><small>展示 '+data[page].length+' 条</small></div>'+
+   (items.join('')||'<article><p>'+empty+'</p></article>')+
+   source(key==='recheck'?'原版初稿':'模型初稿',data.raw)+source('独立复核',data.reviewRaw)+'</section>';
+}
+function render(){
+  document.querySelectorAll('button').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.mode===mode||b.dataset.page===page||Number(b.dataset.scene)===index)));
+  el('stats').innerHTML=[['shown','展示建议'],['quiet','静默自查'],['eligible','提醒候选'],['notes','收录笔记'],['focus','回顾选中']].map(([k,label])=>'<div><small>'+label+'</small><div><span>'+totals.before[k]+'</span><i>→</i><b>'+totals[mode][k]+'</b></div></div>').join('');
+  el('scope').textContent=mode==='after'?'同一批输入分别运行新旧版。这里包含模型本身的生成波动。切到「旧稿重新复核」可以单看筛选的影响。':'左右两列使用逐字相同的模型初稿。右侧重新执行新版筛选和独立复核，复核模型的判断也可能波动。';
+  el('result').innerHTML=column('before')+column(mode);
+}
+document.addEventListener('click',e=>{
+  const b=e.target.closest('button');if(!b)return;
+  if(b.dataset.scene!==undefined){index=Number(b.dataset.scene);showInput()}
+  if(b.dataset.mode)mode=b.dataset.mode;
+  if(b.dataset.page)page=b.dataset.page;
+  render()
+});
+showInput();render();
+</script>
+</html>
