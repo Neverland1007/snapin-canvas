@@ -131,6 +131,7 @@ export async function redoGeneration({body,records,writer,input,saveInput,verify
       await call('thread/resume',{threadId:id,excludeTurns:true});
     }
     writer.track(id);
+    await writer.checkImageTool?.();
     if(mode==='branch'){
       const {thread}=await call('thread/read',{threadId:id,includeTurns:false});
       if(parent.projectId&&thread.projectId!==parent.projectId)await call('thread/metadata/update',{threadId:id,projectId:parent.projectId});

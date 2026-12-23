@@ -1,4 +1,5 @@
 import {mountComposerTools} from '../components/composer-tools.js';
+import {mountSunburst} from './sunburst.js';
 import {mountPinterestPanel} from '../integrations/pinterest-panel.js';
 import {mountCoach} from '../coach/coach-panel.js';
 import {coachPortrait, mountProgressBeam, mountTaskAvatar, mountVoiceInput} from '../../assets/bot-avatar.js';
@@ -343,6 +344,9 @@ function projectLane(l){
     turn.last=node;
     if(node.file||node.kind==='assistantText'&&isConversationContent(node)&&node.reply?.trim())turn.output=true;
     if(node.kind==='generatedImage'){
+      // One Sunburst render per turn. A stale activity poll must not add a
+      // second spinner after the image or its explicit error has arrived.
+      if(node.title?.startsWith('Sunburst')&&(node.assets.length||node.imageFailed))turn.sunburstSettled=true;
       if(node.assets.length||node.expansionIssue)turn.output=true;
       else if(node.imageFailed)turn.imageFailed=true;
       else if(node.reply==='正在生成…')turn.imagePending=true;
@@ -357,13 +361,13 @@ function projectLane(l){
     const running=awaitingResult(status)&&node.turnId!==stopped?.turnId;
     const turn=turns.get(node.turnId);
     if(node.imageFailed){
-      rows.push({...node,pending:true,settled:true,title:'图片生成失败'});
+      rows.push({...node,pending:true,settled:true,title:'图片生成失败',reason:node.title?.startsWith('Sunburst')?node.reply:node.reason});
       continue;
     }
     if(running&&node.kind==='generatedImage'&&!node.assets.length&&node.reply==='正在生成…'){
       rows.push({...node,pending:true,title:pendingTitle(l,node.turnId)});
     }else rows.push(node);
-    if(!running||turn?.last!==node||turn.imagePending||turn.output&&!(active?.id===node.turnId&&active.imageGenerating))continue;
+    if(!running||turn?.last!==node||turn.imagePending||turn.sunburstSettled||turn.output&&!(active?.id===node.turnId&&active.imageGenerating))continue;
     rows.push(slot((current&&job.slotKey)||node.turnId,pendingTitle(l,node.turnId),node.turnId));
   }
   if(job?.turnId&&job.turnId!==stopped?.turnId&&awaitingResult(job.status)&&!turns.has(job.turnId)){
@@ -2086,9 +2090,15 @@ let pickerButton=null,pickerAnchor=null,activeValue=null;
 const pickerMotion=attachMenuMotion({
   menu:picker,anchor:()=>pickerAnchor,rowSelector:'.choice-row',radius:'var(--composer-radius)',
   surface:picker.querySelector('.picker-surface'),scrollPane:pickerChoices,stretchSurface:true,
+  clipContents:()=>Boolean(choiceControls.get(pickerAnchor)?.detail),
   hideAtOrigin:()=>pickerAnchor===$('effortModel'),
   opensUp:()=>picker.dataset.direction==='up',
-  onFinish(open){if(!open&&picker.parentElement!==pickerHome)pickerHome.append(picker);}
+  onFinish(open){
+    if(open)return;
+    const detail=choiceControls.get(pickerAnchor)?.detail;
+    if(detail)detail.panel.hidden=true;
+    if(picker.parentElement!==pickerHome)pickerHome.append(picker);
+  }
 });
 function controlFor(button){
   return choiceControls.get(button).control();
@@ -2112,14 +2122,17 @@ function positionPicker(){
   const rect=pickerButton.getBoundingClientRect(),edge=8,gap=3;
   if(!rect.width||!rect.height){closePicker();return;}
   const above=rect.top-edge-gap,below=innerHeight-rect.bottom-edge-gap;
-  const {preferAbove,maxHeight}=choiceControls.get(pickerButton);
-  const height=Math.min(maxHeight,pickerChoices.scrollHeight+picker.offsetHeight-pickerChoices.clientHeight);
+  const {preferAbove,maxHeight,detail}=choiceControls.get(pickerButton);
+  // Reserve the expanded side before the detail opens. Anchor its near edge
+  // with CSS so the height transition doesn't require a layout read per frame.
+  const height=detail?maxHeight:Math.min(maxHeight,pickerChoices.scrollHeight+picker.offsetHeight-pickerChoices.clientHeight);
   const up=preferAbove?above>=height||above>=below:below<height&&above>below;
   picker.dataset.direction=up?'up':'down';
   picker.style.maxHeight=clamp(up?above:below,0,maxHeight)+'px';
   alignPickerRows(pickerChoices);
   picker.style.left=clamp(rect.left,edge,innerWidth-picker.offsetWidth-edge)+'px';
-  picker.style.top=(up?rect.top-gap-picker.offsetHeight:rect.bottom+gap)+'px';
+  picker.style.bottom=detail&&up?innerHeight-rect.top+gap+'px':'';
+  picker.style.top=detail&&up?'auto':(up?rect.top-gap-picker.offsetHeight:rect.bottom+gap)+'px';
 }
 function markOption(value,scroll){
   activeValue=value;
@@ -2143,6 +2156,11 @@ function drawPicker(){
   if(!select||pickerButton.hidden||pickerButton.disabled||!pickerButton.isConnected||
     (dialog?!dialog.open:composer.contains(pickerButton)&&composer.hidden)){closePicker();return;}
   picker.setAttribute('aria-label',select.getAttribute('aria-label'));
+  const {detail}=choiceControls.get(pickerButton);
+  const expanded=detail&&select.value===detail.value;
+  if(detail)detail.panel.hidden=!expanded;
+  picker.setAttribute('role',expanded?'group':'listbox');
+  pickerChoices.setAttribute('role',expanded?'listbox':'presentation');
   const rows=new Map([...pickerChoices.children].map(row=>[row.dataset.value,row]));
   for(const [i,opt] of [...select.options].entries()){
     const row=rows.get(opt.value)||document.createElement('div');
@@ -2171,8 +2189,10 @@ function openPicker(button){
   closePicker();button.focus({preventScroll:true});pickerButton=button;
   const dialog=choiceControls.get(button).dialog||button.closest('dialog');
   const home=dialog||pickerHome;
-  if(picker.parentElement!==home){pickerMotion.finish();home.append(picker);}
+  if(pickerAnchor!==button||picker.parentElement!==home)pickerMotion.finish();
+  if(picker.parentElement!==home)home.append(picker);
   picker.classList.toggle('model-options',button===$('effortModel'));
+  picker.classList.toggle('image-options',button===$('imageMode'));
   pickerAnchor=button;
   button.setAttribute('aria-expanded','true');picker.hidden=false;drawPicker();
   if(pickerButton)pickerMotion.set(true);
@@ -2180,15 +2200,22 @@ function openPicker(button){
 function chooseOption(value){
   const select=controlFor(pickerButton),option=Array.from(select.options).find(o=>o.value===value);
   if(!option||option.disabled)return;
-  const trigger=pickerButton;closePicker();
+  const trigger=pickerButton;
+  if(choiceControls.get(trigger).detail?.value!==value)closePicker();
+  else activeValue=value;
   select.value=value;select.dispatchEvent(new Event('change',{bubbles:true}));
   trigger.focus({preventScroll:true});
 }
-function bindChoice(button,control,{preferAbove=false,dialog=null,maxHeight=preferAbove?280:320}={}){
-  choiceControls.set(button,{control,preferAbove,dialog,maxHeight});
+function bindChoice(button,control,{preferAbove=false,dialog=null,maxHeight=preferAbove?280:320,detail}={}){
+  choiceControls.set(button,{control,preferAbove,dialog,maxHeight,detail});
   button.onclick=()=>pickerButton===button?closePicker():openPicker(button);
   button.onkeydown=e=>{
-    if(e.key==='Tab'&&pickerButton===button){closePicker();return;}
+    if(e.key==='Tab'&&pickerButton===button){
+      if(!e.shiftKey&&detail&&!detail.panel.hidden){
+        e.preventDefault();detail.panel.querySelector('button').focus();
+      }else closePicker();
+      return;
+    }
     if(e.key==='Escape'&&pickerButton===button){e.preventDefault();e.stopPropagation();closePicker();return;}
     if(e.isComposing||e.metaKey||e.ctrlKey||!['ArrowDown','ArrowUp','Home','End','Enter',' '].includes(e.key))return;
     e.preventDefault();e.stopPropagation();
@@ -2228,6 +2255,7 @@ function mountChoice(select){
   return (visible=true)=>visible?refresh():updateChoice(button,null);
 }
 const refreshEngineChoice=mountChoice($('engine'));
+const imageProvider=mountSunburst({api,context:composerContext,changed:renderPanel,bindChoice,notice,storageScope,closePicker,openPicker});
 bindChoice($('effortModel'),()=>$('textModel'),{preferAbove:true});
 bindChoice($('guideChoice'),()=>$('guideMode'),{preferAbove:true});
 $('guideMode').onchange=()=>{
@@ -2238,7 +2266,10 @@ $('guideMode').onchange=()=>{
   renderPanel();save();
 };
 bindChoice($('routeChoice'),()=>$('draftRoute').querySelector('select'));
-picker.onmousedown=e=>{if(e.target.closest('[role="option"]'))e.preventDefault();};
+// A press in the padding would focus the enclosing dialog and dismiss the picker.
+picker.onmousedown=e=>{
+  if(!e.target.closest('button,input,textarea,select,[contenteditable]'))e.preventDefault();
+};
 picker.onclick=e=>{
   const row=e.target.closest('[role="option"]');
   if(row&&pickerButton)chooseOption(row.dataset.value);
@@ -2512,7 +2543,9 @@ function renderComposer(ctx,busy){
   const parent=ctx.parent&&findNode(ctx.parent),refs=composerRefs();
   ctx.draft.localOnly??=!textMode&&!parent&&!ctx.selected.length;
   const guide=ctx.draft.guide;
-  const hasModelPicker=!guide&&(textMode||ctx.draft.localOnly);
+  const paid=imageProvider.active(ctx.draft);
+  const hasModelPicker=!guide&&(textMode||ctx.draft.localOnly||ctx.engine==='real'||paid);
+  imageProvider.render(ctx.draft,Boolean(guide),busy);
   composer.classList.toggle('text-node',textMode);
   $('prompt').disabled=$('voiceInput').disabled=$('promptLibraryToggle').disabled=busy;
   $('dismiss').disabled=Boolean(imageComposer?.locked);
@@ -2566,8 +2599,8 @@ function renderComposer(ctx,busy){
   }
   if($('prompt').value!==ctx.prompt)$('prompt').value=ctx.prompt;
   paintPromptMentions();
-  $('engine').value=textRequest?'real':ctx.engine;
-  $('engine').disabled=hasModelPicker||Boolean(dest)||textRequest||busy;
+  $('engine').value=textRequest||paid?'real':ctx.engine;
+  $('engine').disabled=paid||Boolean(dest)||textRequest||busy;
   let sendLabel=textRequest?'发送':dest?'继续生成':parent?'创建分支':'生成';
   if(textMode&&source){
     const route=document.createElement('select');route.className='text-route';route.setAttribute('aria-label','对话去向');
@@ -2593,7 +2626,8 @@ function renderComposer(ctx,busy){
     routeSlot.replaceChildren(route);
     sendLabel=imageComposer?.sendLabel||'发送文本';
   }
-  const inheritModel=ctx.draft.redo|| (textMode?Boolean(textOrigin&&ctx.draft.textRoute!=='new'):Boolean(dest));
+  const parentOrigin=parent&&chatOrigin(ctx.parent);
+  const inheritModel=ctx.draft.redo|| (textMode?Boolean(textOrigin&&ctx.draft.textRoute!=='new'):Boolean(dest||parentOrigin));
   const modelValid=!hasModelPicker||renderModels(refs,inheritModel);
   const desktop=guide&&!guide.nextRound&&usesDesktopGuide(guide);
   if(guide){
@@ -2627,11 +2661,11 @@ function renderComposer(ctx,busy){
   updateChoice($('routeChoice'),routeSelect);
   $('modelChoice').hidden=!hasModelPicker;
   if(hasModelPicker){
-    followModel(inheritModel?(ctx.draft.redo?.threadId||textOrigin?.threadId||dest?.threadId):null);
+    followModel(inheritModel?(ctx.draft.redo?.threadId||textOrigin?.threadId||dest?.threadId||parentOrigin?.threadId):null);
     renderModelControl();
   }else composerFrame.removeAttribute('data-ultra');
   composerTools.refresh();
-  refreshEngineChoice(!hasModelPicker&&!guide);
+  refreshEngineChoice(!textMode&&!ctx.draft.localOnly&&!guide&&!paid&&!dest);
   refreshPrediction(placeholder);
   drawPicker();
   positionPopups();
@@ -4304,6 +4338,11 @@ async function sendDraft(endpoint,payload,draft=state.draft,refs=selection()){
     '参考图 '+(i+1)+'，评论 '+(j+1)+'（从左 '+Math.round(n.x*100)+'%，从上 '+Math.round(n.y*100)+'%）：'+n.text));
   if(notes.length)payload.prompt+='\n\n图片标注评论：\n'+notes.join('\n');
   if(endpoint==='generate'||endpoint==='text'){
+    if(imageProvider.checking(draft))throw Error('正在读取 API 设置，请稍后再发送。');
+    if(imageProvider.active(draft)){
+      payload.imageProvider='sunburst';
+      payload.imageQuality=imageProvider.quality();
+    }
     if(draft.effort&&!draft.guide&&effortLabels.has(draft.effort))payload.effort=draft.effort;
     if(draft.fast&&!draft.guide)payload.fast=true;
     payload.snapshot={prompt:original,model:payload.model||'',effort:payload.effort,skills:draft.skills||[],imageMentions:draft.imageMentions||[],
@@ -4403,6 +4442,7 @@ async function submitToLane(sourceLane,refs,prompt,drop,endpoint,quote='',editor
 }
 composer.onsubmit=async(e)=>{
   e.preventDefault();
+  if(imageProvider.checking(composerContext().draft)){notice('正在读取 API 设置，请稍后再发送。');return}
   if(imageComposer){
     if(!$('run').disabled&&!finishVoiceInput())return imageComposer.submit();
     return;
@@ -4411,7 +4451,7 @@ composer.onsubmit=async(e)=>{
   if(finishVoiceInput())return;
   const drop={...state.draft};
   const prompt=state.prompt.trim(),refs=selection(),parent=state.parent&&findNode(state.parent);
-  const textRequest=Boolean(state.draft.plan||state.draft.goal||state.draft.pluginRefs?.length)||referencesUseTextEndpoint(refs),engine=drop.localOnly||textRequest?'real':state.engine;
+  const textRequest=Boolean(state.draft.plan||state.draft.goal||state.draft.pluginRefs?.length)||referencesUseTextEndpoint(refs),engine=drop.localOnly||textRequest||imageProvider.active(state.draft)?'real':state.engine;
   const lane={id:uid(),code:nextCode(),title:parent?parent.lane.title+' · 分支':refs.length?'素材组合':'独立创作',kind:engine,nodes:[],
     parent:parent?.node.id||null,sources:refs.map(r=>({id:r.id,index:r.index}))};
   delete state.draft.deliveryIssue;busy=true;renderPanel();
@@ -4620,7 +4660,7 @@ function aimCardMagnet(event,point){
 }
 reducedWireMotion.addEventListener('change',resetCardMagnets);
 function attachMenuMotion({menu,trigger,rowSelector,anchor=trigger,chevron,surface=menu,modal=false,radius='16px',opensUp,onFinish,scrollPane,stretchSurface=false,
-  rowViewport,rowTiming=menuRowMotion,hideAtOrigin}){
+  rowViewport,rowTiming=menuRowMotion,hideAtOrigin,clipContents}){
   const width=axis(0,320,26),height=axis(0,...menuHeightSpring),arrow=axis(0,380,24);
   const reduced=matchMedia('(prefers-reduced-motion: reduce)');
   const springs=chevron?[width,height,arrow]:[width,height];
@@ -4634,6 +4674,7 @@ function attachMenuMotion({menu,trigger,rowSelector,anchor=trigger,chevron,surfa
       s.value=s.target;s.velocity=0;
     }
     surface.style.clipPath='';
+    if(clipContents)menu.style.clipPath='';
     if(stretchSurface){surface.style.transform='';surface.style.transformOrigin='';}
     if(chevron)chevron.style.transform='';
     for(const {el,slide} of rows){
@@ -4674,6 +4715,9 @@ function attachMenuMotion({menu,trigger,rowSelector,anchor=trigger,chevron,surfa
     // At the model trigger, the extra pixel of shadow would cross the effort label on rebound.
     const collapsed=bounds.height*height.value<1&&hideAtOrigin?.();
     surface.style.clipPath=collapsed?'circle(0px)':'inset('+top+'px '+right+'px '+bottom+'px '+(left-1)+'px round '+radius+')';
+    // A detail panel is a sibling of the option list, outside the row timeline.
+    // Clip the whole menu to the same reveal, including during reversals.
+    if(clipContents)menu.style.clipPath=clipContents()?surface.style.clipPath:'';
     if(stretchSurface){
       // Let the shell visibly overshoot without moving the rows or changing the scroller's size.
       surface.style.transformOrigin=(startLeft+startWidth/2)+'px '+(up?'bottom':'top');
@@ -4734,6 +4778,7 @@ function attachMenuMotion({menu,trigger,rowSelector,anchor=trigger,chevron,surfa
     get isOpen(){return open;},
     set(value){
       if(open===value)return;
+      if(!frame)previousHeight=0;
       open=value;
       if(!modal){
         menu.hidden=false;menu.inert=!open;

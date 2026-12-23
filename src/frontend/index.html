@@ -2,6 +2,12 @@
 <html lang="zh-CN">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#0d0d0d"><title>春游海报 · Snapin Canvas</title><link rel="stylesheet" href="style.css"><link rel="stylesheet" href="coach-panel.css"><link rel="stylesheet" href="coach-notes.css"></head>
 <body>
+<svg width="0" height="0" aria-hidden="true" style="position:absolute"><defs>
+  <symbol id="prompt-note-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M14.5 21H7a4 4 0 0 1-4-4V7a4 4 0 0 1 4-4h10a4 4 0 0 1 4 4v7.5L14.5 21Z"/>
+    <path d="M14.5 21v-4a2.5 2.5 0 0 1 2.5-2.5h4M7.5 8.5h9M7.5 12.5h4"/>
+  </symbol>
+</defs></svg>
 <div id="boardLoad" role="status"><span id="boardLoadText">正在读取本机工程…</span><button type="button" id="boardRetry" hidden>重新加载</button></div>
 <header>
   <div class="project">
@@ -63,8 +69,20 @@
       </button>
       <button type="button" id="coachLater" aria-label="稍后再看" hidden></button>
     </div>
+    <button id="gear" type="button" title="设置" aria-label="设置" aria-haspopup="dialog"></button>
     <input type="file" id="imageFiles" multiple hidden><button id="add">＋ 添加对话</button></div>
 </header>
+<dialog id="config" aria-labelledby="configTitle">
+  <div class="line"><h2 id="configTitle">设置</h2><button id="cross" aria-label="关闭设置"></button></div>
+  <section>
+    <div class="intro"><i class="sun"></i><div><h3>GPT Image 2.6 Sunburst</h3><p>使用自己的 OpenAI API 密钥生成 4K 图片</p></div></div>
+    <div class="row"><b>OpenAI API Key</b><a id="getKey" href="https://platform.openai.com/api-keys" target="_blank" rel="noreferrer">获取密钥 ↗</a></div>
+    <div id="keybox"><input id="fill" type="password" placeholder="sk-…" aria-label="OpenAI API Key" autocomplete="off" spellcheck="false" autocapitalize="off" maxlength="600"><button id="eye" aria-label="显示密钥"></button></div>
+    <div id="note" role="status"></div>
+    <p id="cost">Codex 仍会处理对话。API 生图由 OpenAI 单独计费。</p>
+    <div class="actions"><button id="remove">移除密钥</button><button id="cancel">取消</button><button id="confirm">验证并保存</button></div>
+  </section>
+</dialog>
 <aside id="coachPanel" aria-label="蕉你做事" inert></aside>
 <section id="coachEvidence" aria-label="相关对话" hidden></section>
 <button type="button" id="coachReturn" hidden>← 返回原视角</button>
@@ -106,8 +124,15 @@
       </button>
       <select id="textModel" aria-label="模型" hidden><option value="">沿用会话模型</option></select><select hidden aria-label="生成方式" id="engine"><option value="demo">演示模式</option><option value="real">本机 Codex</option></select>
       <select id="textEffort" aria-label="推理强度" hidden></select>
-      <button type="button" id="promptLibraryToggle" class="prompt-library-toggle" title="提示词" aria-label="提示词" aria-controls="promptLibraryPicker" aria-expanded="false"><img src="assets/prompt-list.svg" alt=""></button>
-      <span id="voiceStatus" role="status" aria-live="polite"></span><button type="button" id="voiceInput" title="语音输入" aria-label="语音输入" aria-pressed="false"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="9" y="2.5" width="6" height="12" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5v4"/></svg></button><button type="submit" id="run" aria-label="生成"></button></div><p id="deliveryIssue" role="alert" hidden></p>
+      <button id="imageMode" type="button" class="choice-trigger" role="combobox" aria-label="生图方式" aria-haspopup="listbox" aria-controls="composerPicker" aria-expanded="false" hidden></button>
+      <select hidden id="imageProvider" aria-label="生图方式">
+        <option value="codex" data-note="Codex 原生生图">默认生图</option>
+        <option value="sunburst" data-note="GPT Image 2.6 Sunburst · 4K">API 生图</option>
+      </select>
+      <button type="button" id="promptLibraryToggle" class="prompt-library-toggle" title="提示词" aria-label="提示词" aria-controls="promptLibraryPicker" aria-expanded="false">
+        <svg aria-hidden="true" width="18" height="18"><use href="#prompt-note-icon"/></svg>
+      </button>
+      <span id="voiceStatus" role="status" aria-live="polite"></span><span id="imageBilling" hidden>API 单独计费</span><button type="button" id="voiceInput" title="语音输入" aria-label="语音输入" aria-pressed="false"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="9" y="2.5" width="6" height="12" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5v4"/></svg></button><button type="submit" id="run" aria-label="生成"></button></div><p id="deliveryIssue" role="alert" hidden></p>
   </form>
     <div class="composer-beam" aria-hidden="true"></div><div id="voiceGlow" aria-hidden="true"></div>
   </div>
@@ -146,12 +171,25 @@
   </form>
 </dialog>
 <div id="skillPicker" role="listbox" aria-label="本机技能" hidden><div class="picker-surface" aria-hidden="true"></div><div id="skillChoices" class="picker-options" role="presentation"></div></div>
-<div id="composerPicker" role="listbox" hidden><div class="picker-surface" aria-hidden="true"></div><div id="composerChoices" class="picker-options" role="presentation"></div></div>
+<div id="composerPicker" role="listbox" hidden><div class="picker-surface" aria-hidden="true"></div><div id="composerChoices" class="picker-options" role="presentation"></div>
+  <div id="imageQuality" class="picker-detail" role="group" aria-label="生成画质" hidden>
+    <div>
+      <div class="quality-body">生成画质
+        <div>
+          <button type="button" value="auto">自动<small>Auto</small></button>
+          <button type="button" value="high">高清<small>High</small></button>
+          <button type="button" value="xhigh">超清<small>XHigh</small></button>
+          <button type="button" value="max">极致<small>Max</small></button>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
 <div id="referencePreview" aria-hidden="true" hidden><div class="picker-surface"></div><img alt=""></div>
 <section id="promptLibraryPicker" aria-labelledby="promptPickerTitle" hidden inert>
   <div class="prompt-picker-panel">
     <div class="prompt-picker-content">
-      <div class="prompt-picker-heading"><h2 id="promptPickerTitle">Prompts</h2></div>
+      <div class="prompt-picker-heading"><h2 id="promptPickerTitle"><svg aria-hidden="true" width="18" height="18"><use href="#prompt-note-icon"/></svg>Prompts</h2></div>
       <input id="promptPickerSearch" class="prompt-control" type="search" aria-label="搜索提示词" placeholder="Search" autocomplete="off">
     <div id="promptPickerCategories" class="prompt-category-strip" aria-label="提示词分类" role="group"></div>
       <div id="promptPickerResults" aria-label="可调用的提示词"></div>
@@ -221,7 +259,7 @@
 <dialog id="modal" aria-labelledby="dialogTitle"><div class="dialog-head"><h2 id="dialogTitle"></h2><button id="close" aria-label="关闭">×</button></div><div id="dialogBody"></div></dialog>
 <dialog id="promptLibraryDialog" aria-labelledby="promptLibraryTitle">
   <div class="dialog-head prompt-dialog-heading">
-    <h2 id="promptLibraryTitle"><img src="assets/prompt-list.svg" alt="">Prompts</h2>
+    <h2 id="promptLibraryTitle"><svg aria-hidden="true" width="18" height="18"><use href="#prompt-note-icon"/></svg>Prompts</h2>
     <button type="button" id="promptManagerNew" class="prompt-icon-button"><img src="assets/prompt-dialog-add.svg" alt="">新增</button>
     <button type="button" id="promptManagerClose" class="prompt-icon-button" aria-label="关闭"><img src="assets/prompt-close.svg" alt=""></button>
   </div>

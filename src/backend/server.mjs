@@ -18,6 +18,8 @@ import {importShare} from '../integrations/share-import.mjs';
 import {projectLimit,projectStorage} from './project-storage.mjs';
 import {coachService} from '../coach/service.mjs';
 import {boardStorage} from '../coach/profile.mjs';
+import {imageService,keychain,sunburstNode} from './sunburst.mjs';
+import {dispatchNote,serverName,toolName} from './sunburst-tool.mjs';
 import {generationRecords,legacyGeneration,recoverRedo,redoGeneration,redoRange} from './generation-redo.mjs';
 import {browsePinterest,pinterestPlayback} from '../integrations/pinterest-browser.mjs';
 import {documentPreview} from './document-preview.mjs';
@@ -41,6 +43,8 @@ const storedProjects=projectStorage(projectDir);
 const coach=coachService(projectDir,coachDir,
   {busy:()=>[...writers.values()].some(w=>w.active||w.queued.size)});
 const generationStore=generationRecords(path.join(projectDir,'.generation'));
+const sunburst=imageService({vault:keychain(storageScope),records:generationStore,uploads,storeImage,notify:notifyCanvas});
+const isSunburst=item=>item.type==='mcpToolCall'&&item.server===serverName&&item.tool===toolName;
 function uploadPath(name){
   if(!/^[a-f0-9]{64}\.(png|jpg|webp|gif)$/.test(name))throw Error('图片编号无效');
   return path.join(uploads,name);
@@ -187,7 +191,7 @@ const pages = new Map([
 ]);
 // Only these modules are served to browsers. Keep prior URLs for open tabs.
 const browserModules = new Set([
-  'src/frontend/app.js', 'src/frontend/projects.js', 'src/frontend/prompt-library.js',
+  'src/frontend/app.js', 'src/frontend/projects.js', 'src/frontend/prompt-library.js','src/frontend/sunburst.js',
   'src/components/composer-tools.js', 'src/components/skill-picker.js',
   'src/components/file-types.mjs', 'src/components/prompt-data.mjs', 'src/components/project-cover.mjs',
   'src/integrations/pinterest-panel.js', 'src/coach/coach-panel.js', 'src/coach/coach-notes.js',
@@ -213,10 +217,11 @@ const codexCLI=process.env.BOARD_CODEX||(process.platform==='darwin'?'/Applicati
 let bridge;
 
 class Codex {
-  constructor(experimentalApi=false) {
+  constructor(experimentalApi=false,tool) {
     // Use the Mac's configured outbound route from the first connection.
     // The default client can spend several retries on a direct WebSocket first.
     const args=process.platform==='darwin'?['app-server','-c','features.respect_system_proxy=true']:['app-server'];
+    if(tool)args.push(...tool.args);
     this.child=spawn(codexCLI,args,{stdio:['pipe','pipe','pipe']});
     this.pending = new Map();
     this.seq = 0;
@@ -270,17 +275,24 @@ function notifyCanvas(event){
   for(const res of imageSubscribers)res.write('event: '+event+'\ndata: 1\n\n');
 }
 class TurnWriter extends Codex {
-  constructor(experimentalApi=false){
-    super(experimentalApi);
+  constructor(experimentalApi=false,tool){
+    super(experimentalApi||Boolean(tool),tool);
+    this.imageTool=tool;
     this.submitting=true;
     this.queued=new Set();
     this.finished=new Set();
     this.exited=new Promise(resolve=>{this.onClose=()=>{
+      tool?.close();
       if(writers.get(this.id)===this)writers.delete(this.id);
       resolve();
     };});
   }
   track(id){this.id=id;writers.set(id,this);}
+  async checkImageTool(){
+    if(!this.imageTool)return;
+    const info=await this.call('mcpServerStatus/list',{threadId:this.id,serverName});
+    if(!info.data?.some(s=>s.name===serverName&&s.tools?.[toolName]))throw Error('Codex 未能加载 Sunburst 工具，请检查 Codex 版本后重试。');
+  }
   onEvent(method,p){
     if(!p||p.threadId!==this.id)return;
     if(method==='item/completed'&&p.item?.type==='imageGeneration'&&(p.item.savedPath||p.item.result)){
@@ -294,6 +306,7 @@ class TurnWriter extends Codex {
       notifyCanvas('activity-ready');
     }
     if(method==='turn/completed'){
+      this.imageTool?.close();
       this.finished.add(p.turn.id);
       if(this.active===p.turn.id)this.active=null;
       if(this.activityTurn?.id===p.turn.id)Object.assign(this.activityTurn,turnState(p.turn));
@@ -331,12 +344,14 @@ class TurnWriter extends Codex {
   }
   started(turn){
     if(this.finished.has(turn.id)||!activeTurn(turn.status))return;
+    this.imageTool?.bind(turn.id);
     this.active=turn.id;
     if(this.activityTurn?.id!==turn.id)this.activityTurn={...turnState(turn),events:new Map()};
   }
   releaseWhenIdle(){
     if(this.submitting||this.active||this.stopping||this.queued.size||this.closing||this.closed)return;
     this.closing=true;
+    this.imageTool?.close();
     this.child.stdin.end();
     const timer=setTimeout(()=>{if(!this.closed)this.child.kill();},1500);
     timer.unref();
@@ -524,11 +539,12 @@ function activityItem(item){
     case 'fileChange':case 'dynamicToolCall':case 'collabAgentToolCall':case 'contextCompaction':
       kind='processing';break;
     case 'mcpToolCall':
-      if(item.tool!=='update_running_summary')kind='processing';
+      if(isSunburst(item))kind='generating';
+      else if(item.tool!=='update_running_summary')kind='processing';
       break;
   }
   const step=({commandExecution:kind==='analyzing'?'查阅文件':'执行命令',fileChange:'修改文件',webSearch:'搜索资料',
-    plan:'更新计划',contextCompaction:'整理上下文',imageGeneration:'生成图像',mcpToolCall:kind?'调用工具':null})[item.type];
+    plan:'更新计划',contextCompaction:'整理上下文',imageGeneration:'生成图像',mcpToolCall:isSunburst(item)?'Sunburst 生图':kind?'调用工具':null})[item.type];
   const note=item.type==='agentMessage'&&item.phase==='commentary'?String(item.text||'').trim():'';
   return {kind,step,note,failed:item.status==='failed',active:itemRunning(item)||(!item.status&&item.startedAtMs!=null&&item.completedAtMs==null),
     startedAtMs:item.startedAtMs,completedAtMs:item.completedAtMs};
@@ -547,7 +563,11 @@ function turnActivity(events,now=Date.now()){
   }
   return recent?.kind||'thinking';
 }
-function progressSnapshot(events){
+function progressSnapshot(events,turnId){
+  const startedAtMs=sunburst.startedAt(turnId);
+  if(startedAtMs&&!events.some(e=>e.active&&e.kind==='generating')){
+    events.push({kind:'generating',step:'Sunburst 生图',active:true,startedAtMs});
+  }
   const recent=[];
   for(const event of events){
     if(!event.step)continue;
@@ -564,20 +584,20 @@ async function activitySnapshot(id,state,items,metadata,observedAt){
   const live=writers.get(id)?.activityTurn;
   if(live&&live.id===state?.id){
     state={...state,status:live.status};
-    if(activeTurn(state.status))return {...state,...progressSnapshot([...live.events.values()]),canSteer:writers.get(id)?.active===state.id,observedAt:Date.now()};
+    if(activeTurn(state.status))return {...state,...progressSnapshot([...live.events.values()],state.id),canSteer:writers.get(id)?.active===state.id,observedAt:Date.now()};
   }
   if(state?.status==='interrupted'){
     const end=await confirmedEnd(id,state.id,metadata).catch(()=>null);
     state={...state,status:end||(writers.get(id)?.active===state.id?'inProgress':'confirming')};
   }
   if(!state)return null;
-  return {...state,...(activeTurn(state.status)?progressSnapshot((items||[]).map(activityItem)):{}),canSteer:activeTurn(state.status)&&writers.get(id)?.active===state.id,observedAt};
+  return {...state,...(activeTurn(state.status)?progressSnapshot((items||[]).map(activityItem),state.id):{}),canSteer:activeTurn(state.status)&&writers.get(id)?.active===state.id,observedAt};
 }
 async function latestActivity(id){
   const live=writers.get(id)?.activityTurn;
   if(live&&activeTurn(live.status)){
     const {events,...state}=live;
-    return {...state,...progressSnapshot([...events.values()]),canSteer:writers.get(id)?.active===state.id,observedAt:Date.now()};
+    return {...state,...progressSnapshot([...events.values()],state.id),canSteer:writers.get(id)?.active===state.id,observedAt:Date.now()};
   }
   const observedAt=Date.now();
   const {data}=await rpc('thread/turns/list',{threadId:id,limit:1,itemsView:'full',sortDirection:'desc'});
@@ -656,7 +676,7 @@ async function history(id,includeTitle=false,includeQueue=false) {
     byName.set(name,{key,url:'/media/'+id+'/'+encodeURIComponent(name),createdAt:Math.round((await fs.stat(file)).mtimeMs)});
     media.set(key,file);
   }
-  const assigned=new Set(),nodes=[],missing=[],turnStates=[],answeredQuestions=new Map();
+  const assigned=new Set(),nodes=[],missing=[],turnStates=[],sunburstTurns=[],answeredQuestions=new Map();
   let workspace,outputRoot,threadInfo,latestItems=[];
   const metadata=()=>threadInfo??=rpc('thread/read',{threadId:id,includeTurns:false}).then(r=>r.thread);
   async function projectImage(ref,{gifOnly=false,fromOutput=false}={}){
@@ -681,6 +701,7 @@ async function history(id,includeTitle=false,includeQueue=false) {
       for (const t of page.data) {
         turnStates.push(turnState(t));
         latestItems=t.items;
+        let apiImage=false;
         for(const [i,item] of t.items.entries()){
           const add=(part,kind,title,text='',image=null)=>{
             nodes.push({eventId:(item.id||String(i))+':'+part,turnId:t.id,status:t.status,
@@ -692,7 +713,8 @@ async function history(id,includeTitle=false,includeQueue=false) {
             const skills=item.content.filter(b=>b.type==='skill'&&b.name).map(({name})=>({name}));
             for(const [j,b] of item.content.entries()){
               if(b.type==='text'&&b.text?.trim()){
-                const note=[imageDispatchNote,previousImageDispatchNote].find(prefix=>b.text.startsWith(prefix));
+                const note=[imageDispatchNote,previousImageDispatchNote,dispatchNote].find(prefix=>b.text.startsWith(prefix));
+                if(note===dispatchNote)apiImage=true;
                 const answers=readClarificationAnswers(b.text);
                 for(const a of answers)answeredQuestions.set(a.questionItemId,a.answer);
                 add(j,'inputText','你 · 文字',answers.length?clarificationAnswerText(answers):note?b.text.slice(note.length):b.text);
@@ -757,6 +779,8 @@ async function history(id,includeTitle=false,includeQueue=false) {
               const asset=await projectImage(ref,{gifOnly:true}).catch(()=>null);
               add('gif'+(++part),'generatedImage','Codex · GIF 动图',asset?'':'本地动图暂不可读取',asset);
             }
+          }else if(isSunburst(item)){
+            apiImage=true;
           }else if(item.type==='imageGeneration'){
             const name=path.basename(item.savedPath||'');
             const generating=itemRunning(item);
@@ -775,6 +799,7 @@ async function history(id,includeTitle=false,includeQueue=false) {
             if(failed&&!image)nodes.at(-1).imageFailed=true;
           }else if(item.type==='plan'&&item.text?.trim())add(0,'assistantText','Codex · 计划',item.text);
         }
+        if(apiImage)sunburstTurns.push({turn:turnStates.at(-1),index:nodes.length});
         if (t.status==='completed') turns.set(id+'/'+t.id,true);
       }
       cursor=page.nextCursor;
@@ -801,11 +826,17 @@ async function history(id,includeTitle=false,includeQueue=false) {
         ?'closed':latest.status==='completed'||latest.canSteer?'open':'waiting';
     }
   }
+  // A reader may report an active turn as interrupted. Read the result AFTER
+  // activitySnapshot confirms the status, inserting backwards to preserve order.
+  for(const {turn,index} of sunburstTurns.reverse()){
+    const node=sunburstNode(turn,await generationStore.read('sunburst',turn.id));
+    if(node)nodes.splice(index,0,node);
+  }
   if(missing.length)await recoverInputs(id,missing,metadata).catch(()=>{});
   for (const [name,asset] of byName) if (!assigned.has(name)) {
     nodes.push({turnId:null,status:'unlinked',prompt:'未匹配到轮次 · '+name,assets:[asset]});
   }
-  if(nodes.some(n=>['generatedImage','inputImage'].includes(n.kind)&&!n.assets.length))warning='部分图片暂时无法读取，已保留消息位置。';
+  if(nodes.some(n=>['generatedImage','inputImage'].includes(n.kind)&&!n.assets.length&&!n.eventId?.startsWith('sunburst:')))warning='部分图片暂时无法读取，已保留消息位置。';
   let title,updatedAt;
   if(includeTitle){
     try{const thread=await metadata();title=threadTitle(thread);updatedAt=thread.updatedAt;}
@@ -995,12 +1026,16 @@ async function queueForOwner(id,text,quote,files,model,skills,effort,mode,fast){
   return {id,queued:true,message};
 }
 async function submitTurn(body,textMode,prepareOnly=false) {
+  const apiImage=body.imageProvider==='sunburst';
+  if(apiImage&&(prepareOnly||body.expectedTurnId||body.plan||body.goal||body.pluginRefs?.length||body.plugins?.length||body.skills?.length))
+    throw Error('API 生图请使用独立的创作要求，移除其他技能、计划或插件。');
   if(body.redo){
     const saved=await recoverRedo(body,generationStore,rpc);
     if(saved)return saved;
   }
   if(typeof body.prompt!=='string'||!body.prompt.trim())throw Error('请输入发送内容');
   const files=await referenceFiles(body.refs);
+  const makeWriter=async experimental=>new TurnWriter(experimental,apiImage?await sunburst.prepare(files,body.imageQuality):null);
   const skills=await selectedSkillInputs(body);
   const mentions=await composerPluginInputs(body);
   const plan=body.plan===true,goal=body.goal;
@@ -1020,20 +1055,21 @@ async function submitTurn(body,textMode,prepareOnly=false) {
   if(body.redo)await Promise.all(files.map(file=>fs.access(file)));
   const fileContext=await fileReferenceContext(body.attachments,files.length);
   const textContext=textReferenceContext(body.textRefs,files.length+(body.attachments?.length||0));
-  const imageRequest=!textMode||body.imageEdit===true;
+  const imageRequest=!textMode||body.imageEdit===true||apiImage;
+  const apiPrompt=apiImage?dispatchNote+[fileContext,textContext,body.prompt.trim()].filter(Boolean).join('\n\n'):'';
   const prompt=textMode?body.prompt.trim():(files.length?'请直接使用内置图像生成工具，按以下要求处理所附原图并返回成图。创作要求：':'请使用内置图像生成工具生成一张图片。创作要求：')+body.prompt.trim();
   const text=[fileContext,textContext,prompt].filter(Boolean).join('\n\n');
   if(body.redo){
     if(!validId(body.redo.threadId)||!validId(body.redo.turnId)||body.parent||continuing)throw Error('重做目标无效');
-    const writer=new TurnWriter(true);
+    const writer=await makeWriter(true);
     try{
       await writer.ready;
       const owner=writers.get(body.redo.threadId);
       if(owner?.closing)await owner.exited;
       if(owner?.active||owner?.queued.size)throw Error('原会话正在运行或有排队消息，请结束后重新核对。');
       const {thread}=await writer.call('thread/read',{threadId:body.redo.threadId,includeTurns:false});
-      const imageSkill=!skills.length&&await optionalImageMetadata(bundledImageSkill(thread.cwd),null);
-      const dispatch=imageSkill?imageDispatchNote+[fileContext,textContext,body.prompt.trim()].filter(Boolean).join('\n\n'):text;
+      const imageSkill=!apiImage&&!skills.length&&await optionalImageMetadata(bundledImageSkill(thread.cwd),null);
+      const dispatch=apiImage?apiPrompt:imageSkill?imageDispatchNote+[fileContext,textContext,body.prompt.trim()].filter(Boolean).join('\n\n'):text;
       return await redoGeneration({writer,body,records:generationStore,
         hasQueuedInput:async id=>Boolean((await queueFingerprints(id))?.length),
         input:[{type:'text',text:dispatch},...skills,...mentions,...(imageSkill?[imageSkill]:[]),...files.map(path=>({type:'localImage',path}))],
@@ -1065,18 +1101,20 @@ async function submitTurn(body,textMode,prepareOnly=false) {
   const resuming=body.resumeTurnId!==undefined;
   if(resuming&&(!textMode||!continuing||!validId(body.resumeTurnId)))throw Error('暂停轮次无效');
   const previous=writers.get(body.threadId);
+  const busyImage='对话正在运行，API 生图不能排入其他轮次。请稍后再发送。';
+  if(previous&&!previous.closing&&(previous.active||previous.submitting)&&(apiImage||previous.imageTool))throw Error(busyImage);
   if(previous?.stopping)throw Error('正在停止当前轮，请稍后重试。');
   if(previous?.closing)await previous.exited;
   else if(previous?.active){
     if(resuming)throw Error('该对话已有正在执行的任务。');
     return queueForOwner(body.threadId,text,quote,files,model,skills,effort,plan||goal,fast);
   }
-  const newImageChat=imageRequest&&!skills.length&&!continuing&&!body.parent;
+  const newImageChat=!apiImage&&imageRequest&&!skills.length&&!continuing&&!body.parent;
   const draft=newImageChat&&!model?preparedImageChat:null;
   if(draft){preparedImageChat=null;clearTimeout(draft.timer);}
   const warmSession=draft?await draft.session:null;
   const reuse=warmSession&&!draft.writer.closed;
-  const writer=reuse?draft.writer:new TurnWriter(!continuing||plan||Boolean(goal));
+  const writer=reuse?draft.writer:await makeWriter(!continuing||plan||Boolean(goal));
   const preparedSkill=newImageChat?(draft?.skill||bundledImageSkill(boardFolder).catch(()=>null)):null;
   let id,session;
   try {
@@ -1086,6 +1124,7 @@ async function submitTurn(body,textMode,prepareOnly=false) {
       try{session=await writer.call('thread/resume',{threadId:id,excludeTurns:true});}
       catch(e){
         if(/already has an active writer/i.test(e.message)){
+          if(apiImage)throw Error(busyImage);
           if(resuming)throw Error('原对话由 Codex 桌面端接管。请在原对话发送「继续」。');
           return queueForOwner(id,text,quote,files,model,skills,effort,plan||goal,fast);
         }
@@ -1096,7 +1135,7 @@ async function submitTurn(body,textMode,prepareOnly=false) {
       if(resuming&&(latest.data[0]?.id!==body.resumeTurnId||latest.data[0]?.status!=='interrupted')){
         throw Object.assign(Error('暂停的轮次已变化，请同步后重试。'),{status:409});
       }
-      if(latest.data[0]?.status==='inProgress'){writer.started(latest.data[0]);return queueForOwner(id,text,quote,files,model,skills,effort,plan||goal,fast);}
+      if(latest.data[0]?.status==='inProgress'){if(apiImage)throw Error(busyImage);writer.started(latest.data[0]);return queueForOwner(id,text,quote,files,model,skills,effort,plan||goal,fast);}
     }else if(body.parent){
       const {threadId,turnId}=body.parent;
       if(!validId(threadId)||!validId(turnId))throw Error('分支节点无效');
@@ -1118,10 +1157,11 @@ async function submitTurn(body,textMode,prepareOnly=false) {
       writer.track(id);
     }
     const context=quote?[{type:'text',text:'引用卡片原文：\n'+quote}]:[];
-    const imageSkill=imageRequest&&!skills.length
+    await writer.checkImageTool();
+    const imageSkill=!apiImage&&imageRequest&&!skills.length
       ?await optionalImageMetadata(preparedSkill||bundledImageSkill(session.thread.cwd||boardFolder),null):null;
     if(imageSkill)skills.push(imageSkill);
-    const dispatchText=imageSkill?imageDispatchNote+[fileContext,textContext,body.prompt.trim()].filter(Boolean).join('\n\n'):text;
+    const dispatchText=apiImage?apiPrompt:imageSkill?imageDispatchNote+[fileContext,textContext,body.prompt.trim()].filter(Boolean).join('\n\n'):text;
     if(goal){
       const existing=await writer.call('thread/goal/get',{threadId:id});
       if(existing.goal&&existing.goal.status!=='complete')throw Error('该对话已有目标，请先在 Codex 中完成或移除原目标。');
@@ -1223,6 +1263,11 @@ const server=http.createServer(async(req,res)=>{
     if(req.method==='GET' && url.pathname==='/api/version') return json(await canvasVersion());
     if(req.method==='POST' && url.pathname.startsWith('/api/')){
       if(req.headers['x-board-token']!==token) return json({error:'请刷新页面重新连接'},403);
+      if(url.pathname==='/api/sunburst-key'){
+        const input=await readBody(req,4096).catch(()=>null);
+        if(!input)return json({error:'设置请求格式无效。'},400);
+        return json(await sunburst.settings(input));
+      }
       const coachAction=url.pathname.match(/^\/api\/coach-(list|read|preview|analyze|feedback|clear|active-preview|enable|pause|check)$/)?.[1];
       if(coachAction){
         const controller=new AbortController();

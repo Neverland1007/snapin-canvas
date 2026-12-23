@@ -259,6 +259,55 @@ test('the bulb follows all eligible unread versions across panels, reports and r
   assert.ok(!next.live.pending());
   assert.ok(!(await check()).live.pending());
 });
+test('cached evidence changes, empty checks and panel reads retire only unavailable alerts',async t=>{
+  const store=new Map();
+  globalThis.localStorage={getItem:k=>store.get(k),setItem:(k,v)=>store.set(k,v)};
+  t.after(()=>delete globalThis.localStorage);
+  const issues=['a','b'].map(code=>({code,coaching:{audience:'me',prompt:code},
+    events:[{evidence:[{id:code}]}]}));
+  const report={mode:'active-coach',reportId:'one',issues,newCodes:['a','b']};
+  const cardReads=createCardReads(id);
+  let result={enabled:true,reportId:'one',cached:true},status={stale:false,invalid:[]},done;
+  const live=startDiscovery({projectId:id,cardReads,canRun:()=>true,changed(){done();},
+    call:async action=>action==='check'?result:{report,feedback:{},status}});
+  t.after(()=>live.stop());
+  const check=()=>new Promise(resolve=>{done=resolve;live.start();});
+  await check();
+  assert.ok(live.offer());
+  const first=live.pending();
+  status={stale:true,invalid:[first.code]};
+  await new Promise(resolve=>{done=resolve;live.saved();live.resume();});
+  const remaining=live.pending();
+  assert.ok(remaining&&remaining!==first);
+  live.reconcile({report,feedback:{},status:{stale:true,invalid:['a','b']}});
+  assert.ok(!live.pending());
+  assert.ok(issues.every(i=>!cardReads.has(i)));
+  live.reconcile({report,feedback:{},status});
+  assert.equal(live.pending(),remaining);
+  assert.ok(!live.offer());
+  result={enabled:true,empty:true};
+  await check();
+  assert.ok(!live.pending());
+  assert.ok(!cardReads.has(remaining));
+});
+test('a delayed discovery read cannot relight the bulb after a newer panel read',async t=>{
+  const store=new Map();
+  globalThis.localStorage={getItem:k=>store.get(k),setItem:(k,v)=>store.set(k,v)};
+  t.after(()=>delete globalThis.localStorage);
+  const reading=Promise.withResolvers(),reply=Promise.withResolvers(),finished=Promise.withResolvers();
+  const live=startDiscovery({projectId:id,canRun:()=>true,changed(){},onCheck:active=>{if(!active)finished.resolve();},
+    call:async action=>{
+      if(action==='check')return {enabled:true,reportId:'old'};
+      reading.resolve();return reply.promise;
+    }});
+  t.after(()=>live.stop());
+  live.start();await reading.promise;
+  live.reconcile({report:{mode:'active-coach',reportId:'new',issues:[],newCodes:[]},status:{invalid:[]},feedback:{}});
+  reply.resolve({report:{reportId:'old',issues:[{code:'a',coaching:finding()}],newCodes:['a']},feedback:{},status:{stale:false}});
+  await finished.promise;
+  assert.ok(!live.pending());
+});
+
 test('dock suppresses repeated, muted and fourth daily alerts and never stores conversation text',async t=>{
   const store=new Map();
   globalThis.localStorage={getItem:k=>store.get(k),setItem:(k,v)=>store.set(k,v),removeItem:k=>store.delete(k)};

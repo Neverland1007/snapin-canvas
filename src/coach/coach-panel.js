@@ -166,12 +166,41 @@ export function currentSuggestion(item){
   return !item.trace&&!item.coaching?.retired&&!item.coaching?.reference&&
     !((item.coaching?.selfCheck||item.coaching?.transfer?.scope==='portable')&&item.events?.find(e=>e.state)?.state==='applied');
 }
+function visibleSuggestion(item,report,status){
+  return currentSuggestion(item)&&(report.mode!=='active-coach'||
+    !item.events?.some(e=>e.evidence?.some(q=>status.invalid?.includes(q.id))));
+}
 export function startDiscovery({projectId,call,changed,canRun,onCheck=()=>{},cardReads=createCardReads(projectId)}){
   const key='codex-canvas.coach.push.'+projectId;
   const read=()=>{try{return JSON.parse(localStorage.getItem(key))||{};}catch{return {};}};
   const save=value=>{try{localStorage.setItem(key,JSON.stringify(value));}catch{}};
   let candidates=[],fresh=new Set(),timer,job,dirty=false,enabled=true,latest,message='',retry=false,lastBoard;
   const pending=()=>candidates.find(item=>!cardReads.has(item));
+  let syncRevision=0;
+  function resetCandidates(){
+    syncRevision++;
+    candidates=[];fresh.clear();latest=null;
+  }
+  // The panel and the background check may finish in either order.
+  // Never mark a withdrawn suggestion as read.
+  function reconcile({report,status,feedback}){
+    if(!enabled||!report||(report.mode&&report.mode!=='active-coach'))return resetCandidates();
+    syncRevision++;
+    latest=report.reportId;
+    const prefs=read();
+    fresh=new Set(report.newCodes);
+    // Preserve eligible unread versions carried into a later report. Only new
+    // discoveries can trigger another animated announcement.
+    const carried=new Set(prefs.eligible||[]);
+    const eligible=report.issues.filter(i=>visibleSuggestion(i,report,status)&&!i.coaching?.selfCheck&&
+      canSuggest(feedback[i.code])&&
+      !cardReads.has(i)&&(carried.has(cardReads.version(i))||fresh.has(i.code)&&(
+        prefs.offered===latest&&prefs.pending===i.code||Date.now()-(prefs.pushed?.[i.code]||0)>7*86400000)));
+    candidates=rankSuggestions(eligible).sort((a,b)=>Number(fresh.has(b.code))-Number(fresh.has(a.code)));
+    // A temporary evidence mismatch must not erase unread versions on undo.
+    const versions=report.issues.map(cardReads.version).filter(v=>carried.has(v));
+    save({...prefs,eligible:[...new Set([...versions,...candidates.map(cardReads.version)])]});
+  }
   function schedule(delay=1800){
     dirty=true;
     clearTimeout(timer);
@@ -187,31 +216,25 @@ export function startDiscovery({projectId,call,changed,canRun,onCheck=()=>{},car
       enabled=result.enabled;
       if(result.busy){schedule();return;}
       retry=false;
-      if(result.failed)throw Error('需要重试');
-      message=result.empty&&!result.limit?'等下一轮对话完成后再分析。':'';
-      if(!enabled||!result.reportId){
-        if(!enabled){candidates=[];latest=null;}
+      if(result.failed&&!pending())throw Error('需要重试');
+      message=result.failed?'未完成分析。可在分析设置中重新检查。':result.empty&&!result.limit?'等下一轮对话完成后再分析。':'';
+      if(!enabled||result.empty){
+        resetCandidates();
         changed();return;
       }
-      if(latest===result.reportId){changed(latest);return;}
-      const {report,feedback,status}=await call('read',{reportId:result.reportId},controller.signal);
-      if(controller.signal.aborted)return;
-      if(status.stale){schedule();return;}
-      await cardReads.prepare(report);
-      if(controller.signal.aborted)return;
-      latest=report.reportId;
-      const prefs=read();
-      fresh=new Set(report.newCodes);
-      // Preserve eligible unread versions carried into a later report. Only new
-      // discoveries can trigger another animated announcement.
-      const carried=new Set(prefs.eligible||[]);
-      const eligible=report.issues.filter(i=>currentSuggestion(i)&&!i.coaching?.selfCheck&&
-        canSuggest(feedback[i.code])&&!i.events?.some(e=>e.evidence?.some(q=>status.invalid?.includes(q.id)))&&
-        !cardReads.has(i)&&(carried.has(cardReads.version(i))||fresh.has(i.code)&&(
-          prefs.offered===latest&&prefs.pending===i.code||Date.now()-(prefs.pushed?.[i.code]||0)>7*86400000)));
-      candidates=rankSuggestions(eligible).sort((a,b)=>Number(fresh.has(b.code))-Number(fresh.has(a.code)));
-      save({...prefs,eligible:candidates.map(cardReads.version)});
-      changed(latest);
+      // A quota limit says nothing about the validity of the previous cards.
+      const reportId=result.reportId||(pending()&&latest);
+      if(!reportId){changed();return;}
+      // Even a cached report can lose evidence, or have updated feedback.
+      const before=syncRevision;
+      const next=await call('read',{reportId},controller.signal);
+      if(controller.signal.aborted||before!==syncRevision)return;
+      await cardReads.prepare(next.report);
+      if(controller.signal.aborted||before!==syncRevision)return;
+      reconcile(next);
+      changed(latest,next.status);
+      // Receipt-only additions can legitimately reuse a stale report indefinitely.
+      if(next.status.stale&&!result.cached&&result.reportId)schedule();
     }catch(e){
       if(controller.signal.aborted)return;
       if(e.message.includes('内容已变化'))schedule();
@@ -250,7 +273,7 @@ export function startDiscovery({projectId,call,changed,canRun,onCheck=()=>{},car
       this.stop();enabled=active;cardReads.clear();
       try{localStorage.removeItem(key);}catch{}
     },
-    pending,
+    pending,reconcile,
     viewed(reportId){
       if(reportId===latest&&pending())save({...read(),offered:latest});
     },
@@ -480,8 +503,7 @@ export function mountCoach({state,projectId,preferencePrefix="",visitCoachProjec
   const lanes=()=>state.lanes.filter(l=>l.kind==='real'||l.kind==='chatgpt');
   const focus=el=>el?.focus({preventScroll:true});
   const local=()=>report?.mode==='local-candidates';
-  const groups=()=>report?allItems(report).filter(item=>archive||currentSuggestion(item)).filter(item=>archive||report.mode!=='active-coach'||
-    !item.events.some(e=>e.evidence.some(q=>status.invalid.includes(q.id)))):[];
+  const groups=()=>report?allItems(report).filter(item=>archive||visibleSuggestion(item,report,status)):[];
   const mark=item=>feedback[item.code]||{};
   const expandedCards=new Map(); // At most one code per audience, including after a report redraw.
   const preferenceKey=preferencePrefix+projectId;
@@ -584,11 +606,11 @@ export function mountCoach({state,projectId,preferencePrefix="",visitCoachProjec
       catch(error){foreign=null;returnToNote=null;notice(error.message);await resumeNote({});}
     }else if(returnToNote)await resumeNote(returnToNote);
   }
-  const discovery=startDiscovery({projectId:preferenceKey,cardReads,call,onCheck:updateManage,canRun:()=>!foreign&&!running&&!document.hidden,changed(latest){
+  const discovery=startDiscovery({projectId:preferenceKey,cardReads,call,onCheck:updateManage,canRun:()=>!foreign&&!running&&!document.hidden,changed(latest,health){
     enabled=discovery.enabled;
     if(book.open&&latest&&latest!==report?.reportId)deferredReport=latest;
     if(isOpen()&&!book.open&&!archive&&page==='report'&&!controller&&!writing){
-      if(latest&&latest!==report?.reportId)void load(latest);
+      if(latest&&(latest!==report?.reportId||JSON.stringify(health.invalid)!==JSON.stringify(status.invalid)))void load(latest);
       // A status-only check must not replace cards mid-transition or reset the swipe.
       else if(swipe&&groups().length)updateReportNote();
       else render(true);
@@ -792,6 +814,10 @@ export function mountCoach({state,projectId,preferencePrefix="",visitCoachProjec
         }
       }else if(history.length)return load(history[0].reportId);
       else report=null;
+      if(!archive){
+        discovery.reconcile({report:enabled&&result.latest===report?.reportId?report:null,status,feedback});
+        updateDock();
+      }
       priorityCode=archive?focusCode:discovery.pending()?.code;
       if(priorityCode){
         const target=groups().find(item=>item.code===priorityCode);
@@ -1099,6 +1125,7 @@ export function mountCoach({state,projectId,preferencePrefix="",visitCoachProjec
       const updated=await call('feedback',{reportId:id,revision,code:item.code,field,value,reason});
       if(id!==report?.reportId)return;
       ({feedback,revision}=updated);
+      if(!archive){discovery.reconcile({report,status,feedback});updateDock();}
       if(page==='report')render(true);
       if(visit)syncPopRating();
       notice(field==='verdict'?ratingNote(value,reason):field==='draft'?(value?'草稿已保存在本项目':'已删除草稿'):field==='saved'?(value?'规则草稿已保存，未自动应用':'已取消保存规则草稿'):value?'已记录，可再次点击撤销':'已撤销反馈');

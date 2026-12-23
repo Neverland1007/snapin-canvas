@@ -28,7 +28,7 @@ try{
   }
   const id='00000000-0000-4000-8000-000000000001',turnId='00000000-0000-4000-8000-000000000002';
   const hint='那就把转场往后移 4 帧，音轨不动，先给我看开头 6 秒的预览。';
-  const node={id:'reply',turnId,kind:'assistantText',status:'completed',title:'Codex · 回复',prompt:'',reply:'可以。转场比鼓点早了 4 帧，向后移 4 帧即可对齐，不用改音轨。',assets:[]};
+  const node={id:'one_'+turnId+'#a',turnId,kind:'assistantText',status:'completed',title:'Codex · 回复',prompt:'',reply:'可以。转场比鼓点早了 4 帧，向后移 4 帧即可对齐，不用改音轨。',assets:[]};
   const lane={id:'one',kind:'real',title:'视频剪辑',code:'A',threadId:id,grid:true,lastRunAt:Date.now(),
     clarificationsSynced:true,origin:{x:60,y:120},nodes:[node]};
   const board={lanes:[lane],selected:[],positions:{},prompt:'',camera:{x:80,y:60,z:1}};
@@ -48,20 +48,20 @@ try{
   await p.route('**/api/models',r=>r.fulfill({json:{models:[model]}}));
   await p.route('**/api/composer-model',r=>r.fulfill({json:{model:model.id,effort:'high'}}));
   await p.route('**/api/turn-activity',r=>r.fulfill({json:{turns:{[id]:{id:turnId,status:'completed',observedAt:Date.now()}}}}));
-  await p.route('**/api/history',r=>r.fulfill({json:{nodes:[{...node,eventId:'a'}],turnStates:[{id:turnId,status:'completed'}]}}));
+  const history={nodes:[{...node,eventId:'a'}],turnStates:[{id:turnId,status:'completed'}]};
+  await p.route('**/api/history',r=>r.fulfill({json:history}));
   await p.route('**/app.js*',async r=>{
     const response=await r.fetch();
     await r.fulfill({response,body:await response.text()+`
       window.startTest=()=>beginDraft({x:500,y:120},[],null,state.lanes[0].nodes[0].id);
       window.draftContent=()=>state.prompt;
       window.setTestZoom=z=>{camera.z=z;syncCamera();};
-      window.addFixture=()=>{
+      window.photoAsset=()=>sample("fox");
+      window.addFixture=history=>{
         Object.assign(camera,{x:80,y:60,z:1});
         Object.assign(state.draft,{x:720,y:120});
         syncCamera();
-        const lane=state.lanes[0];
-        lane.nodes.push({id:"photo",title:"狐狸",status:"completed",turnId:lane.nodes[0].turnId,
-          assets:[sample("fox")],prompt:"",reply:""});
+        mapHistory(state.lanes[0],history);
         renderBoard();renderPanel();
       };`});
   });
@@ -261,8 +261,11 @@ try{
     requests.push(r.request().postDataJSON());
     return r.fulfill({status:400,json:{error:'隔离验证，未实际发送'}});
   });
-  await p.evaluate(()=>{window.originalFrame=document.querySelector('#composerFrame');window.addFixture();});
-  const photo=p.locator('.card[data-node="photo"] .pic img').first();
+  // Keep the editor's source in the periodic history refresh during longer motion checks.
+  history.nodes.push({eventId:'photo',turnId,kind:'generatedImage',title:'狐狸',status:'completed',
+    assets:[await p.evaluate(()=>window.photoAsset())],prompt:'',reply:''});
+  await p.evaluate(data=>{window.originalFrame=document.querySelector('#composerFrame');window.addFixture(data);},history);
+  const photo=p.locator('.card[data-node$="#photo"] .pic img').first();
   const editor=p.locator('.image-editor');
   const openPhoto=async()=>{
     await photo.dblclick();
@@ -279,13 +282,133 @@ try{
       return [width,height].map(n=>Math.round(n*10)/10);
     });
   });
+  const keyReady=Promise.withResolvers();
+  let keyReads=0;
+  await p.route('**/api/sunburst-key',async route=>{
+    keyReads++;
+    await keyReady.promise;
+    await route.fulfill({json:{configured:true,suffix:'test'}});
+  });
+  async function checkPickerSelection(menu){
+    await p.keyboard.press('ControlOrMeta+a');
+    assert.doesNotMatch(await p.evaluate(()=>getSelection().toString()),/默认生图|API 生图|生成画质/);
+    await p.evaluate(()=>getSelection().removeAllRanges());
+    // Start inside the padding, outside the option's mousedown handler.
+    const {x,y,width,height}=await menu.boundingBox();
+    await p.mouse.move(x+42,y+4);
+    await p.mouse.down();
+    await p.mouse.move(x+width-42,y+height-4,{steps:8});
+    await p.mouse.up();
+    assert.equal(await p.locator('#imageMode').getAttribute('aria-expanded'),'true');
+    assert.equal(await p.evaluate(()=>getSelection().toString()),'');
+  }
+  async function checkPromptSelection(){
+    const {x,y}=await input.boundingBox();
+    await p.mouse.move(x+2,y+9);
+    await p.mouse.down();
+    await p.mouse.move(x+43,y+9,{steps:6});
+    await p.mouse.up();
+    const selected=await input.evaluate(el=>el.value.slice(el.selectionStart,el.selectionEnd));
+    assert.ok(selected.length>0&&selected.length<(await input.inputValue()).length);
+    // Observe the browser's copy command after the app handles it, without
+    // overwriting the user's clipboard when running the test.
+    await p.evaluate(()=>{
+      window.addEventListener('copy',event=>{
+        window.promptCopy={id:event.target.id,text:getSelection().toString(),blocked:event.defaultPrevented};
+        event.preventDefault();
+      },{once:true});
+    });
+    await input.press('ControlOrMeta+c');
+    assert.deepEqual(await p.evaluate(()=>window.promptCopy),{id:'prompt',text:selected,blocked:false});
+    await input.press('ControlOrMeta+a');
+    assert.equal(await input.evaluate(el=>el.value.slice(el.selectionStart,el.selectionEnd)),await input.inputValue());
+    await input.press('ArrowRight');
+  }
+  async function checkImageMenu(exercise=false,testSelection=false){
+    const icon=p.locator('#imageMode'),menu=p.locator('#composerPicker.image-options');
+    await icon.click();
+    await menu.waitFor();
+    const anchor=await icon.boundingBox(),box=await menu.boundingBox();
+    assert.ok(Math.abs(anchor.y-box.y-box.height-3)<1,'Image menu should sit directly above the icon');
+    assert.ok(box.x<=anchor.x+1&&box.x+box.width>=anchor.x+anchor.width-1);
+    if(exercise){
+      await p.waitForFunction(()=>!document.querySelector('#composerPicker .picker-surface').style.clipPath);
+      const quality=menu.locator('#imageQuality'),apiRow=menu.locator('[data-value=sunburst]');
+      const native=menu.locator('[data-value=codex]');
+      // First open has no key status yet. Selection must paint without waiting
+      // and a late response must not override the user's next choice.
+      if(exercise==='cold'){
+        await apiRow.click();
+        await quality.waitFor();
+        assert.match(await apiRow.innerText(),/正在读取/);
+        await native.click();
+        keyReady.resolve();
+        await menu.waitFor({state:'hidden'});
+        assert.ok(await p.locator('#imageBilling').isHidden());
+        await icon.click();
+      }
+      await apiRow.click();
+      await quality.waitFor();
+      await p.waitForFunction(()=>!document.querySelector('#composerPicker .picker-surface').style.clipPath&&
+        !document.querySelector('#imageQuality').getAnimations().length);
+      assert.equal(keyReads,1);
+      const expanded=await menu.boundingBox();
+      assert.equal(expanded.width,box.width);
+      assert.ok(Math.abs(expanded.y+expanded.height-anchor.y+3)<1);
+      if(testSelection)await checkPickerSelection(menu);
+      // Reverse an in-flight close with the same trigger. The footer should
+      // reopen with the rest of the menu, without leaving a stale clip.
+      if(exercise==='cold'){
+        await icon.evaluate(async button=>{
+          button.click();
+          await new Promise(requestAnimationFrame);
+          button.click();
+        });
+        await p.waitForFunction(()=>!document.querySelector('#composerPicker').style.clipPath);
+        assert.ok(await quality.isVisible());
+        assert.equal(await icon.getAttribute('aria-expanded'),'true');
+      }
+      await native.hover();
+      assert.ok(await menu.evaluate(el=>{
+        const [a,b]=el.querySelectorAll('.choice-row');
+        return a.matches(':hover')&&b.ariaSelected==='true'&&
+          getComputedStyle(a).borderRadius===getComputedStyle(b).borderRadius&&
+          Math.abs(b.getBoundingClientRect().top-a.getBoundingClientRect().bottom-6)<.5;
+      }));
+      // Sample the animation itself. Checking the final hidden state alone
+      // would miss a fully visible quality panel on a collapsed background.
+      const motion=await native.evaluate(async row=>{
+        const menu=row.closest('#composerPicker'),surface=menu.querySelector('.picker-surface');
+        const detail=menu.querySelector('#imageQuality');
+        row.click();
+        const reduced=matchMedia('(prefers-reduced-motion: reduce)').matches;
+        let frames=0,leak=false;
+        while(!menu.hidden&&frames<180){
+          if(!surface.style.clipPath||menu.style.clipPath!==surface.style.clipPath)leak=true;
+          frames++;
+          await new Promise(requestAnimationFrame);
+        }
+        return {leak,hidden:menu.hidden&&detail.hidden,animated:reduced?frames===0:frames>1};
+      });
+      assert.deepEqual(motion,{leak:false,hidden:true,animated:true});
+      await icon.click();
+      assert.ok(await quality.isHidden());
+    }
+    await icon.press('Escape');
+    await menu.waitFor({state:'hidden'});
+    if(testSelection)await checkPromptSelection();
+  }
   await input.fill('检查输入框比例');
   for(const zoom of [.8,.82,1]){
     await p.evaluate(z=>window.setTestZoom(z),zoom);
     const home=await geometry();
+    if(zoom===.82)await p.emulateMedia({reducedMotion:'reduce'});
+    await checkImageMenu(zoom===.8?'cold':true,zoom===1);
     await openPhoto();
     await input.fill('检查输入框比例');
     const image=await geometry();
+    await checkImageMenu(true,zoom===1);
+    if(zoom===.82)await p.emulateMedia({reducedMotion:'no-preference'});
     assert.deepEqual(image,home);
     assert.equal(image[0][0],Math.round(5700*zoom)/10);
     console.log('composer',zoom,home[0],image[0]);
@@ -370,6 +493,7 @@ try{
   await openPhoto();
   await p.setViewportSize({width:390,height:720});
   await input.fill('窄屏检查');
+  await checkImageMenu(true);
   assert.ok(await p.locator('#composer').evaluate(el=>el.scrollWidth<=el.clientWidth));
   await p.locator('#routeChoice').click();
   await editor.locator('#composerPicker [data-value="new"]').click();

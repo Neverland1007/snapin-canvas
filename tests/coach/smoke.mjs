@@ -581,6 +581,20 @@ try{
   assert.deepEqual(await page.locator('#coachToggle').boundingBox(),resting);
   await page.locator('#assetBack').click();
   await page.locator('body:not(.assets-open,.asset-sliding)').waitFor();
+  // Evidence disappears between the notification and opening the panel.
+  const invalidate=async route=>{
+    const response=await route.fetch(),data=await response.json();
+    data.status={stale:true,invalid:Object.keys(data.report.citations)};
+    await route.fulfill({response,json:data});
+  };
+  await page.route('**/api/coach-read',invalidate);
+  await open();
+  await panel.getByText('暂时没有新建议').waitFor();
+  await tap('close');
+  await page.locator('body:not(.coach-open,.coach-sliding)').waitFor();
+  assert.equal(await page.locator('#coachDock.unread').count(),0);
+  assert.ok(await bulb.isHidden());
+  await page.unroute('**/api/coach-read',invalidate);
   await page.locator('#coachToggle').click();
   const allHeading=panel.getByRole('heading',{name:'蕉你做事',exact:true});
   await allHeading.waitFor();
