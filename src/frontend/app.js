@@ -9,7 +9,7 @@ import {audioCardMarkup,mountAudioCard,setVideoCardPoster,captureCardDust,compar
 import {alignPickerRows,attachSkillPicker,mentionsSkill} from '../components/skill-picker.js';
 import {bindPromptCategoryDrag,mountPromptLibrary,renderPromptCategoryChips} from './prompt-library.js';
 import {promptCategoryOf} from '../components/prompt-data.mjs';
-import {legacyProjects,legacyGPTRecord,collectProjectAssets,collectPromptAssets} from './projects.js';
+import {legacyProjects,legacyGPTRecord,projectAssetIndex,collectPromptAssets} from './projects.js';
 import {projectCover} from '../components/project-cover.mjs';
 import {artifactFilename,fileExtension,filePreviewKind,filePreviewURL,isNativeImage} from '../components/file-types.mjs';
 
@@ -73,7 +73,7 @@ let storageScope,preferencePrefix;
 let imageEvents=null;
 let activityTimer=0,lastActivitySweep=0,activityPolling=false,activityRequested=false;
 const activityHistoryRefresh=new WeakSet();
-let pendingSnapshot=null,saving=null,saveError='',assetLoads=0;
+let savePending=false,saving=null,saveError='',assetLoads=0;
 let projectId,projectMeta,state,projectEntries=[],projectAssetTimes={};
 // Ephemeral display hints never become part of snapshots or original assets.
 const boardImageSizes=new Map();
@@ -118,8 +118,11 @@ function boardSnapshot(){
   const original=coachPanel?.originalCamera();
   return original?{...state,camera:original}:state;
 }
-async function writeProject(meta,board){
-  return (await api('project-write',{id:meta.id,name:meta.name,revision:meta.revision,board})).meta;
+async function writeProject({id,name,revision},snapshot){
+  // Only embed a snapshot produced by JSON.stringify. Keep the exact bytes
+  // for deduplication, session renewal and the post-commit coach check.
+  const payload=JSON.stringify({id,name,revision}).slice(0,-1)+',"board":'+snapshot+'}';
+  return (await api('project-write',payload)).meta;
 }
 async function migrateProjects(requested){
   if(localStorage.getItem(migrationKey)==='done')return;
@@ -157,36 +160,47 @@ async function migrateProjects(requested){
 function storageStatus(label,error=false){
   $('storage').textContent=label;$('storage').classList.toggle('save-error',error);
 }
-let cameraSaveTimer=0;
+let cameraSaveTimer=0,promptSaveTimer=0;
 function scheduleCameraSave(){
   clearTimeout(cameraSaveTimer);
   cameraSaveTimer=setTimeout(save,200);
 }
-document.addEventListener('visibilitychange',()=>{if(document.hidden&&cameraSaveTimer)save();});
+function schedulePromptSave(){
+  // Bound the unsaved interval even if the user types without a pause.
+  if(promptSaveTimer)return;
+  if(!saving&&!saveError)storageStatus('保存中…');
+  promptSaveTimer=setTimeout(save,160);
+}
+function flushScheduledSave(){
+  if(cameraSaveTimer||promptSaveTimer)save();
+}
+document.addEventListener('visibilitychange',()=>{if(document.hidden)flushScheduledSave();});
+window.addEventListener('pagehide',flushScheduledSave);
 function save(){
   clearTimeout(cameraSaveTimer);cameraSaveTimer=0;
-  const snapshot=JSON.stringify(boardSnapshot());
-  if(!saving&&snapshot===lastSaved&&!saveError)return true;
-  pendingSnapshot=snapshot;
+  clearTimeout(promptSaveTimer);promptSaveTimer=0;
+  savePending=true;
   if(!saving)saving=Promise.resolve().then(flushSnapshots);
   return saving;
 }
 window.addEventListener('beforeunload',event=>{
-  if(cameraSaveTimer)save();
+  flushScheduledSave();
   if(!saving&&!saveError)return;
   event.preventDefault();event.returnValue='';
 });
 async function flushSnapshots(){
   try{
-    storageStatus('保存中…');
-    while(pendingSnapshot){
-      const snapshot=pendingSnapshot;pendingSnapshot=null;
+    while(savePending){
+      savePending=false;
+      const snapshot=JSON.stringify(boardSnapshot());
       if(snapshot===lastSaved)continue;
-      const board=JSON.parse(snapshot);
-      projectMeta=await writeProject(projectMeta,board);lastSaved=snapshot;
-      if(coachPanel)queueMicrotask(()=>coachPanel.saved(board));
+      storageStatus('保存中…');
+      projectMeta=await writeProject(projectMeta,snapshot);lastSaved=snapshot;
+      if(coachPanel)queueMicrotask(()=>coachPanel.savedSnapshot(snapshot));
     }
-    saveError='';storageStatus('本机保存');return true;
+    saveError='';
+    if(!promptSaveTimer)storageStatus('本机保存');
+    return true;
   }catch(error){
     saveError=error?.message||'存储空间不足';storageStatus('工程未保存',true);$('storage').title=saveError;return false;
   }finally{saving=null;}
@@ -229,7 +243,7 @@ async function connectBoard(){
 }
 async function api(endpoint,body,renew=true,signal){
   if(!session)await connectBoard();
-  const payload=JSON.stringify(body);
+  const payload=endpoint==='project-write'&&typeof body==='string'?body:JSON.stringify(body);
   const r=await fetch('/api/'+endpoint,{method:'POST',headers:{'Content-Type':'application/json','X-Board-Token':session},body:payload,signal});
   if(r.status===403&&renew){session='';return api(endpoint,body,false,signal);}
   if(r.ok&&['gpt-image','pinterest-edit-image'].includes(endpoint))return r.blob();
@@ -3261,7 +3275,7 @@ $('prompt').oninput=e=>{
   if(ctx.draft?.skills)ctx.draft.skills=ctx.draft.skills.filter(s=>mentionsSkill(ctx.prompt,s.name));
   if(imageComposer)return imageComposer.onInput();
   $('run').disabled=busy||loadingAttachments.has(ctx.draft)||!ctx.prompt.trim()||selection().some(r=>r.missing)||guideSendBlocked(ctx.draft?.guide)||(!$('modelChoice').hidden&&$('textModel').selectedOptions[0]?.disabled);
-  save();
+  schedulePromptSave();
 };
 $('prompt').onkeydown=e=>{
   if(!e.isComposing&&e.key==='Enter'&&(e.metaKey||e.ctrlKey)&&!$('run').disabled){
@@ -5128,7 +5142,7 @@ function createProjectDialog(){
     try{
       const saved=await save();if(!saved&&!copy)throw Error(saveError||'当前画布未能保存。');
       const board=copy?structuredClone(boardSnapshot()):{lanes:[],selected:[],positions:{},parent:null,last:null,engine:'real',prompt:'',camera:{x:60,y:75,z:1}};
-      const meta=await writeProject({id:uid(),name,revision:0},board);
+      const meta=await writeProject({id:uid(),name,revision:0},JSON.stringify(board));
       await navigateProject(meta.id,{savedCopy:copy});
     }catch(error){switching=false;message.textContent=error.message||'项目保存失败';}
   };
@@ -5190,7 +5204,10 @@ $('deleteProject').onclick=()=>{
     }
     switching=true;event.submitter.disabled=true;
     try{
-      if(entry.id===projectId&&saving)await saving;
+      if(entry.id===projectId){
+        flushScheduledSave();
+        if(saving)await saving;
+      }
       const {active}=await api('project-delete',{id:entry.id});
       try{
         for(const kind of ['opened','push'])localStorage.removeItem('codex-canvas.coach.'+kind+'.'+preferencePrefix+entry.id);
@@ -5768,12 +5785,11 @@ reducedWireMotion.addEventListener('change',()=>{
 const canvasAssetDragType='application/x-project-canvas-asset';
 let draggedAsset=null,assetRenderDeferred=false;
 
-function indexProject(meta,board,fileTimes){
-  if(assetLibrary.get(meta.id)?.revision>meta.revision)return;
-  assetLibrary.set(meta.id,{name:meta.name,revision:meta.revision,items:collectProjectAssets(board,fileTimes)});
-}
-function refreshCurrentAssets(){
-  indexProject(projectMeta,state,projectAssetTimes);
+const currentAssets=projectAssetIndex(projectAssetTimes);
+function refreshCurrentAssets(opening=false){
+  const items=currentAssets(state),previous=assetLibrary.get(projectId);
+  if(!opening&&previous?.items===items&&previous.name===projectMeta.name)return;
+  assetLibrary.set(projectId,{name:projectMeta.name,items});
   renderAssets();
 }
 const documentLabels=new Map(Object.entries({
@@ -5940,7 +5956,8 @@ function renderAssets(){
     const card=assetResults.children[index++],old=card?.assetItem;
     if(old&&card.assetProjectId===id&&card.assetProject===name&&card.assetLayout===assetResults.dataset.layout&&
        old.type===item.type&&old.name===item.name&&old.title===item.title&&old.promptId===item.promptId&&
-       old.url===item.url&&old.ext===item.ext&&old.size===item.size&&old.output===item.output){
+       old.url===item.url&&old.ext===item.ext&&old.size===item.size&&old.output===item.output&&
+       old.resource?.previewUrl===item.resource?.previewUrl&&old.resource?.poster===item.resource?.poster){
       card.assetItem=item;
     }else if(card)card.replaceWith(assetCard(item,name,id));
     else fragment.append(assetCard(item,name,id));
@@ -5977,32 +5994,38 @@ function animateAssetEntrance(){
 async function loadAssets(){
   const request=++assetRequest;
   assetMessage='正在读取项目资产…';
-  refreshCurrentAssets();
+  refreshCurrentAssets(true);
   const prompts=refreshPromptLibrary().then(()=>true,()=>false);
   try{
-    const {entries}=await api('project-list',{});
+    const {entries}=await api('project-list',{assetVersions:true});
     if(request!==assetRequest)return;
     const live=new Set(entries.map(entry=>entry.id));
     for(const id of assetLibrary.keys())if(id!==projectId&&!live.has(id))assetLibrary.delete(id);
     let unavailable=0;
-    for(const meta of entries){
-      if(meta.id===projectId)continue;
-      const cached=assetLibrary.get(meta.id);
-      if(cached?.revision===meta.revision){cached.name=meta.name;continue;}
-      try{
-        const {project}=await api('project-read',{id:meta.id});
-        if(request!==assetRequest)return;
-        if(project)indexProject(project.meta,project.board,project.assetFileTimes);
-        else assetLibrary.delete(meta.id);
-      }catch{if(request!==assetRequest)return;unavailable++;}
+    const changed=entries.filter(meta=>meta.id!==projectId&&
+      (!meta.assetVersion||assetLibrary.get(meta.id)?.version!==meta.assetVersion));
+    // Limit simultaneous reads and apply each batch in list order so tied
+    // timestamps do not reorder cards when a later response finishes first.
+    for(let i=0;i<changed.length;i+=3){
+      const batch=changed.slice(i,i+3);
+      const results=await Promise.allSettled(batch.map(meta=>api('project-assets',{id:meta.id})));
+      if(request!==assetRequest)return;
+      for(const [index,result] of results.entries()){
+        const {id,assetVersion}=batch[index];
+        if(result.status==='rejected'){unavailable++;continue;}
+        const {project}=result.value;
+        if(project)assetLibrary.set(id,{name:project.meta.name,items:project.items,version:assetVersion});
+        else assetLibrary.delete(id);
+      }
     }
     assetMessage=unavailable?'部分项目读取失败，重新打开可重试。':'';
   }catch{
     if(request!==assetRequest)return;
     assetMessage='项目列表读取失败，重新打开可重试。';
   }
-  if(!await prompts&&assetCategory==='prompt')assetMessage='提示词库读取失败，重新打开资产库可重试。';
+  const loaded=await prompts;
   if(request!==assetRequest)return;
+  if(!loaded&&assetCategory==='prompt')assetMessage='提示词库读取失败，重新打开资产库可重试。';
   renderAssets();
 }
 const pinBrowser=mountPinterestPanel(body=>api('pinterest-browse',body),addPinterestPin,notice);

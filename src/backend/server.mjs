@@ -18,6 +18,7 @@ import {importShare} from '../integrations/share-import.mjs';
 import {projectLimit,projectStorage} from './project-storage.mjs';
 import {historyReader,referenceCache} from './history-cache.mjs';
 import {boardImages} from './board-images.mjs';
+import {collectProjectAssets} from '../components/project-assets.mjs';
 import {coachService} from '../coach/service.mjs';
 import {boardStorage} from '../coach/profile.mjs';
 import {imageService,keychain,sunburstNode} from './sunburst.mjs';
@@ -195,7 +196,7 @@ const pages = new Map([
 const browserModules = new Set([
   'src/frontend/app.js', 'src/frontend/projects.js', 'src/frontend/prompt-library.js','src/frontend/sunburst.js',
   'src/components/composer-tools.js', 'src/components/skill-picker.js',
-  'src/components/file-types.mjs', 'src/components/prompt-data.mjs', 'src/components/project-cover.mjs',
+  'src/components/file-types.mjs', 'src/components/prompt-data.mjs', 'src/components/project-cover.mjs', 'src/components/project-assets.mjs',
   'src/integrations/pinterest-panel.js', 'src/coach/coach-panel.js', 'src/coach/coach-notes.js',
   'src/editor/angle-editor.js', 'src/editor/image-editor.js', 'src/editor/media-tools.js'
 ]);
@@ -1301,6 +1302,14 @@ const server=http.createServer(async(req,res)=>{
       if(url.pathname==='/api/remove-background'){
         const png=await removeBackground(await readImageBody(req));
         res.writeHead(200,{'Content-Type':'image/png','Cache-Control':'no-store'});res.end(png);return;
+      }
+      if(url.pathname==='/api/project-assets'){
+        const {id}=await readBody(req,64000);
+        const {project}=await storedProjects('read',{id});
+        if(!project)return json({project:null});
+        const {meta,board}=project;
+        const items=collectProjectAssets(board,await legacyAssetTimes(board));
+        return json({project:{meta,items}});
       }
       const projectAction=url.pathname.match(/^\/api\/project-(list|read|activate|rename|copy|delete|ensure|write|migrate)$/)?.[1];
       if(projectAction){

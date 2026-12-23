@@ -1,0 +1,207 @@
+// node tests/project-assets-smoke.mjs — headless Chrome, isolated projects, no model calls.
+import {chromium} from 'playwright-core';
+import {spawn} from 'node:child_process';
+import {once} from 'node:events';
+import {createServer} from 'node:net';
+import {mkdtemp,readFile,rm} from 'node:fs/promises';
+import {join} from 'node:path';
+import {tmpdir} from 'node:os';
+import {createHash} from 'node:crypto';
+import assert from 'node:assert/strict';
+
+const root=await mkdtemp(join(tmpdir(),'board-performance-'));
+const reserve=createServer().listen(0,'127.0.0.1');
+await once(reserve,'listening');
+const port=reserve.address().port,base='http://127.0.0.1:'+port;
+await new Promise(resolve=>reserve.close(resolve));
+const env={...process.env,HOME:root,CODEX_HOME:join(root,'codex'),BOARD_PORT:String(port),
+  BOARD_WORKSPACE:root,BOARD_PROJECT_DIR:join(root,'projects'),BOARD_COACH_DIR:join(root,'reports'),
+  BOARD_MEMBER_ID:'smoke',BOARD_UPLOAD_DIR:join(root,'uploads'),BOARD_CODEX:'/usr/bin/false'};
+const child=spawn(process.execPath,['server.mjs'],{cwd:new URL('../',import.meta.url),env,stdio:['ignore','pipe','inherit']});
+const release=Promise.withResolvers();
+let browser;
+try{
+  await once(child.stdout,'data',{signal:AbortSignal.timeout(6000)});
+  const {token}=await (await fetch(base+'/api/session')).json();
+  const post=async (action,body)=>{
+    const response=await fetch(base+'/api/project-'+action,{method:'POST',headers:{
+      'x-board-token':token,'content-type':'application/json'},body:JSON.stringify(body)});
+    assert.equal(response.status,200);
+    return response.json();
+  };
+  browser=await chromium.launch({channel:'chrome'});
+  const page=await browser.newPage({viewport:{width:1440,height:900}});
+  page.setDefaultTimeout(8000);
+  const errors=[],reads=[];
+  page.on('pageerror',e=>errors.push(e.message));
+  page.on('request',req=>{
+    const path=new URL(req.url()).pathname;
+    if(['/api/project-read','/api/project-assets'].includes(path))reads.push(path);
+  });
+  await page.route('**/api/coach-check',r=>r.fulfill({json:{enabled:false}}));
+  const hash=data=>createHash('sha256').update(data).digest('hex');
+  const bytes=Buffer.from(await page.evaluate(()=>{
+    const c=document.createElement('canvas');c.width=4096;c.height=2304;
+    c.getContext('2d').fillRect(50,30,320,210);
+    return c.toDataURL().split(',')[1];
+  }),'base64');
+  const asset=await (await fetch(base+'/api/upload',{method:'POST',headers:{'x-board-token':token},body:bytes})).json();
+  assert.equal(asset.key,'upload/'+hash(bytes)+'.png');
+  const raw={...asset,width:4096,height:2304,previewUrl:'/assets/fox.jpg',name:'星空原图'};
+  function picture(id,title,resource,time){
+    return {id,title,kind:'generatedImage',status:'completed',createdAt:time,assets:[resource],prompt:'private prompt',reply:'private reply'};
+  }
+  const board={lanes:[{id:'local',kind:'upload',title:'当前素材',code:'A',origin:{x:470,y:180},grid:true,
+    nodes:[picture('local1','本地图片',{key:'sample/hat',url:'/assets/hat.jpg'},10)]}],
+    selected:[],positions:{},camera:{x:0,y:0,z:1},engine:'real',prompt:''};
+  const other=crypto.randomUUID();
+  const foreign={...board,lanes:[{id:'foreign',kind:'chatgpt',title:'旧对话',code:'B',nodes:[
+    picture('original','旧照片',raw,20),picture('poster','设计演示',{key:'sample/poster',url:'/assets/poster.jpg'},30)
+  ]}]};
+  await post('write',{id:'default',name:'本机画布',board,revision:0});
+  await post('write',{id:other,name:'旧工程',board:foreign,revision:0});
+  const read=async id=>(await post('read',{id})).project;
+  const before=await read(other);
+  const start=async id=>{
+    await page.goto(base+'/?project='+id);
+    await page.waitForSelector('#nodes .card');
+    await page.waitForFunction(()=>document.querySelector('#storage').textContent==='本机保存');
+  };
+  await start('default');
+  const open=async count=>{
+    reads.length=0;
+    await page.locator('#assetToggle').click();
+    await page.waitForFunction(n=>!document.querySelector('#assetStatus').textContent&&
+      document.querySelector('#assetResults').children.length===n,count);
+    await page.waitForFunction(()=>!document.body.classList.contains('asset-sliding'));
+  };
+  const close=async()=>{
+    await page.locator('#assetBack').click();
+    await page.waitForFunction(()=>!document.body.classList.contains('asset-sliding'));
+  };
+  await open(3);
+  const cards=page.locator('#assetResults .asset-card');
+  assert.deepEqual(reads,['/api/project-assets']);
+  const compact=await post('assets',{id:other});
+  assert.ok(!('board' in compact.project));
+  assert.ok(!JSON.stringify(compact).includes('private prompt'));
+  assert.deepEqual(compact.project.items[1].resource,raw);
+  assert.deepEqual(await read(other),before);
+  assert.deepEqual(await cards.evaluateAll(els=>els.map(e=>e.title)),['旧工程 · 设计演示','旧工程 · 星空原图','本机画布 · 本地图片']);
+  await page.locator('#assetLayoutButton').click();
+  await page.locator('#assetLayoutMenu [data-layout=list]').click();
+  await page.locator('#assetCategoryButton').click();
+  await page.locator('#assetCategoryMenu [data-category=output]').click();
+  assert.equal(await cards.count(),2);
+  await page.locator('#assetSearch').fill('旧照片');
+  assert.equal(await cards.count(),1);
+  await cards.first().click();
+  assert.equal(await page.locator('.details-img').getAttribute('src'),raw.previewUrl);
+  const [download]=await Promise.all([page.waitForEvent('download'),page.locator('#dialogBody [download]').click()]);
+  assert.equal(hash(await readFile(await download.path())),hash(bytes));
+  await page.keyboard.press('Escape');
+  await page.locator('#assetSearch').fill('');
+  await page.locator('#assetCategoryButton').click();
+  await page.locator('#assetCategoryMenu [data-category=all]').click();
+  await close();
+  await open(3);
+  assert.deepEqual(reads,[]);
+  await close();
+  await post('rename',{id:other,name:'重命名工程'});
+  await open(3);
+  assert.equal(await cards.nth(1).getAttribute('title'),'重命名工程 · 星空原图');
+  await cards.nth(1).dragTo(page.locator('#viewport'),{targetPosition:{x:820,y:300}});
+  await page.waitForFunction(()=>document.querySelectorAll('#nodes .card').length===2&&
+    document.querySelector('#assetResults').children.length===4&&document.querySelector('#storage').textContent==='本机保存');
+  const saved=await read('default');
+  assert.deepEqual(saved.board.lanes.at(-1).nodes[0].assets,[raw]);
+  assert.deepEqual((await read(other)).board,foreign);
+  await close();
+  const dropped=page.locator('#nodes .card').last();
+  await dropped.click();await page.keyboard.press('Backspace');
+  await page.waitForFunction(()=>document.querySelectorAll('#nodes .card').length===1);
+  await page.keyboard.press('Meta+z');
+  await page.waitForFunction(()=>document.querySelectorAll('#nodes .card').length===2&&
+    document.querySelector('#storage').textContent==='本机保存');
+  assert.deepEqual((await read('default')).board.lanes.at(-1).nodes[0].assets,[raw]);
+  await post('delete',{id:other});
+  await open(2);
+  assert.equal(await page.locator('#assetResults [title^="重命名工程"]').count(),0);
+  await close();
+  console.log('PASS selective reads, filters, layout, rename, 4K download, drag, delete, history integrity');
+
+  const id=crypto.randomUUID();
+  const draft={...board,draft:{draftId:'draft',localOnly:true,x:600,y:400}};
+  await post('write',{id,name:'自动保存',revision:0,board:draft});
+  await start(id);
+  const input=page.locator('#prompt'),status=page.locator('#storage');
+  await input.focus();
+  const requests=[],first=Promise.withResolvers();
+  await page.route('**/api/project-write',async route=>{
+    requests.push(route.request().postDataJSON());
+    if(requests.length===1){first.resolve();await release.promise;}
+    await route.continue();
+  });
+  await input.fill('开始');
+  await first.promise;
+  for(let i=0;i<10;i++)await input.fill('最新草稿 '+i);
+  await page.waitForTimeout(250);
+  assert.equal(requests.length,1);
+  release.resolve();
+  await page.waitForFunction(()=>document.querySelector('#storage').textContent==='本机保存');
+  assert.equal((await read(id)).board.prompt,'最新草稿 9');
+  assert.equal(requests.length,2);
+  assert.equal(requests[1].revision,requests[0].revision+1);
+  const value='关闭前保留 "星空" 💫\n换行';
+  await input.fill(value);
+  const blocked=await page.evaluate(()=>!window.dispatchEvent(new Event('beforeunload',{cancelable:true})));
+  assert.equal(blocked,true);
+  await page.waitForFunction(()=>document.querySelector('#storage').textContent==='本机保存');
+  assert.equal((await read(id)).board.prompt,value);
+  await page.reload();
+  await input.waitFor({state:'visible'});
+  assert.equal(await input.inputValue(),value);
+  await page.mouse.move(1040,320);
+  await page.mouse.wheel(0,85);
+  await page.waitForFunction(()=>document.querySelector('#world').style.transform.includes('-85px'));
+  await page.evaluate(()=>window.dispatchEvent(new Event('pagehide')));
+  await page.waitForFunction(()=>document.querySelector('#storage').textContent==='本机保存');
+  assert.equal((await read(id)).board.camera.y,-85);
+  const latest=await read(id);
+  await post('write',{id,revision:latest.meta.revision,board:{...latest.board,prompt:'另一个窗口'}});
+  await input.fill('保留未保存的本地草稿');
+  await page.waitForFunction(()=>document.querySelector('#storage').classList.contains('save-error'));
+  assert.match(await status.getAttribute('title'),/另一窗口/);
+  assert.equal(await input.inputValue(),'保留未保存的本地草稿');
+  assert.equal((await read(id)).board.prompt,'另一个窗口');
+  assert.equal(await page.evaluate(()=>!window.dispatchEvent(new Event('beforeunload',{cancelable:true}))),true);
+  // Keep the browser context alive so Chrome runs a real tab close instead
+  // of Playwright destroying the entire isolated context.
+  const context=await browser.newContext();
+  const tab=await context.newPage(),exitId=crypto.randomUUID();
+  await post('write',{id:exitId,name:'关闭前保存',revision:0,board:{...draft,historyMarker:'x'.repeat(1000000)}});
+  await tab.goto(base+'/?project='+exitId);
+  const prompt=tab.locator('#prompt');
+  await prompt.click();
+  await tab.waitForFunction(()=>document.querySelector('#storage').textContent==='本机保存');
+  tab.on('dialog',async dialog=>{await dialog.accept();});
+  await prompt.fill('关闭前最后输入');
+  await Promise.all([tab.waitForEvent('close',{timeout:6000}),tab.close({runBeforeUnload:true})]);
+  const end=Date.now()+3000;
+  let record;
+  do{
+    record=await read(exitId);
+    if(record.board.prompt==='关闭前最后输入')break;
+    await new Promise(resolve=>setTimeout(resolve,40));
+  }while(Date.now()<end);
+  assert.equal(record.board.prompt,'关闭前最后输入');
+  assert.equal(record.board.historyMarker.length,1000000);
+  await context.close();
+  assert.deepEqual(errors,[]);
+  console.log('PASS in-flight edits, scheduled input and camera flush, reload and conflict guard');
+}finally{
+  release.resolve();
+  await browser?.close();
+  if(child.exitCode===null){const done=once(child,'exit');child.kill();await done;}
+  await rm(root,{recursive:true,force:true});
+}

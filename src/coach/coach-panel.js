@@ -1427,7 +1427,10 @@ export function mountCoach({state,projectId,preferencePrefix="",visitCoachProjec
     (foreign?reveal(jump):resumeNote(jump)).catch(error=>notice(error.message));
   });
   return {
-    saved:discovery.saved,tasks,
+    savedSnapshot(snapshot){
+      if(discovery.enabled!==false)discovery.saved(JSON.parse(snapshot));
+    },
+    tasks,
     originalCamera:()=>visit?.original,
     position,reconcile,close,
     key(e){

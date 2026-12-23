@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import {createHash,randomUUID} from 'node:crypto';
 import {projectCover} from '../components/project-cover.mjs';
+import {fileVersion} from './history-cache.mjs';
 import {defaultPromptCategories,personalCategory,promptCategoryOf} from '../components/prompt-data.mjs';
 
 export const projectLimit=64*1024*1024;
@@ -58,8 +59,32 @@ export function projectStorage(dir){
     const entries=await Promise.all(files.filter(f=>f.endsWith('.json')&&projectId.test(f.slice(0,-5))).map(f=>read(path.join(dir,f))));
     return entries.filter(Boolean).sort((a,b)=>b.meta.updated-a.meta.updated);
   }
-  async function library(){
-    return (await projects()).map(({meta,board})=>({...meta,cover:projectCover(board)}));
+  // The catalog is local to this storage scope. Never consult it for writes,
+  // migration or recovery. External restores can reuse the same revision.
+  const summaries=new Map();
+  async function library(withVersions=false){
+    const files=await fs.readdir(dir).catch(e=>{if(e.code==='ENOENT')return [];throw e;});
+    const ids=files.filter(f=>f.endsWith('.json')&&projectId.test(f.slice(0,-5))).map(f=>f.slice(0,-5));
+    const live=new Set(ids);
+    for(const id of summaries.keys())if(!live.has(id))summaries.delete(id);
+    async function summary(id){
+      const file=boardFile(id);
+      const stat=await fs.stat(file,{bigint:true}).catch(e=>{if(e.code==='ENOENT')return null;throw e;});
+      if(!stat)return;
+      const version=fileVersion(stat);
+      let entry=summaries.get(id);
+      if(entry?.version!==version){
+        const project=await read(file);
+        if(!project)return;
+        const meta={...project.meta,cover:projectCover(project.board)};
+        entry={meta,version,tag:createHash('sha256').update(version).digest('hex')};
+        summaries.set(id,entry);
+      }
+      return withVersions?{...entry.meta,assetVersion:entry.tag}:{...entry.meta};
+    }
+    const entries=[];
+    for(let i=0;i<ids.length;i+=12)entries.push(...await Promise.all(ids.slice(i,i+12).map(summary)));
+    return entries.filter(Boolean).sort((a,b)=>b.updated-a.updated);
   }
   function importPrompts(target,{meta,board}){
     if(target.importedProjects.includes(meta.id)||!(board.savedPrompts?.length||board.promptCategories?.length||board.promptCategoryOrder))return false;
@@ -114,7 +139,7 @@ export function projectStorage(dir){
   }
   async function projectAction(action,b){
     if(action==='list'){
-      const entries=await library(),active=(await read(activeFile))?.id;
+      const entries=await library(b.assetVersions===true),active=(await read(activeFile))?.id;
       return {entries,active:entries.some(meta=>meta.id===active)?active:entries[0]?.id||'default'};
     }
     const id=checkId(b.id),file=boardFile(id),existing=await read(file);
