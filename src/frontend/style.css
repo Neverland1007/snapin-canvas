@@ -40,7 +40,11 @@ header {height:var(--board-header-height);padding:0 38px 0 24px;display:flex;ali
 #storage {display:none}
 #storage.save-error {display:block;color:#ffc2b7;font-size:12px}
 #viewport {--canvas-grid-step:22px;position:relative;width:100%;height:100dvh;overflow:hidden;touch-action:none;outline:none;background-color:var(--board);background-image:radial-gradient(circle at center, #454545 0 .75px, transparent 1.2px);background-size:var(--canvas-grid-step) var(--canvas-grid-step);user-select:none;overscroll-behavior:none}
-#viewport.hand,.moving{cursor:grab}#viewport.grabbing,#viewport.grabbing *{cursor:grabbing!important}#viewport.wiring,#viewport.wiring .card{cursor:crosshair}
+#viewport.hand,.moving{cursor:grab}
+/* The viewport already captures the pointer during a pan. Keep its cursor
+   above the world without restyling every descendant on press and release. */
+#viewport.grabbing::after{content:"";position:absolute;inset:0;z-index:2147483647;cursor:grabbing}
+#viewport.wiring,#viewport.wiring .card{cursor:crosshair}
 #world{position:absolute;left:0;top:0;transform-origin:0 0;width:0;height:0}
 #groups,#nodes,#edges{position:absolute;left:0;top:0}
 #edges,#edges svg{overflow:visible;pointer-events:none}
@@ -1327,7 +1331,7 @@ dialog.compare-dialog {width:96vw;height:91dvh}
 .bot-avatar>img{position:absolute;width:153%;height:148%;left:-26.5%;top:-24%}
 .bot-avatar:not([data-type=ghost])>img{visibility:hidden}
 /* The avatar library raises canvas opacity once its fabric texture is ready. */
-.bot-avatar:has(canvas[style*="opacity: 1"])>img{opacity:0}
+.bot-avatar.avatar-ready>img{opacity:0}
 .bot-avatar>img{transition:opacity .3s ease-out}
 @media(prefers-reduced-motion:reduce){.bot-avatar>img{transition:none}}
 .bot-stage{position:absolute;inset:0;display:flex;align-items:center;justify-content:center}

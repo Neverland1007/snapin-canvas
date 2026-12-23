@@ -68,9 +68,9 @@ const legacyKey='spring-project-canvas.v1';
 const activeKey='codex-canvas.last-project';
 const migrationKey='codex-canvas.shared-projects.v1';
 const pageUrl=new URL(location.href);
-let busy=false,syncing=false,session='',timer,searchSeq=0;
+let busy=false,session='',timer,searchSeq=0;
 let storageScope,preferencePrefix;
-let imageEvents=null,imageRefreshPending=false;
+let imageEvents=null;
 let activityTimer=0,lastActivitySweep=0,activityPolling=false,activityRequested=false;
 const activityHistoryRefresh=new WeakSet();
 let pendingSnapshot=null,saving=null,saveError='',assetLoads=0;
@@ -449,7 +449,7 @@ function groupBounds(l,nodes=laneContents(l)){
   for(const n of nodes){
     const p=position(n.id);if(!p)continue;
     left=Math.min(left,p.x);top=Math.min(top,p.y);
-    right=Math.max(right,p.x+WIDTH);bottom=Math.max(bottom,p.y+(nodeElement(n.id)?.offsetHeight||155));
+    right=Math.max(right,p.x+WIDTH);bottom=Math.max(bottom,p.y+(cardHeight(n.id)||155));
   }
   if(!Number.isFinite(left)){const a=l.origin||{x:0,y:0};return {x:a.x-groupPad.x,y:a.y-topPad,w:l.frameWidth||WIDTH+2*groupPad.x,h:topPad+43};}
   if(l.frameWidth&&l.origin){left=Math.min(left,l.origin.x);right=Math.max(right,l.origin.x+l.frameWidth-2*groupPad.x);}
@@ -687,7 +687,11 @@ function setGroupFilter(l,imagesOnly){
 }
 function placeNode(id,x,y){
   const pos=state.positions[id]||={x,y};pos.x=x;pos.y=y;
-  const el=nodeElement(id);if(el){el.style.left=x+'px';el.style.top=y+'px';}
+  const el=nodeElement(id);
+  if(el){
+    if(el.style.left!==x+'px')el.style.left=x+'px';
+    if(el.style.top!==y+'px')el.style.top=y+'px';
+  }
 }
 function pinNode(id){
   const lane=state.lanes.find(l=>l.id===nodeElement(id)?.dataset.lane)||findNode(id)?.lane;
@@ -700,8 +704,7 @@ function enclosingBox(boxes){
   return {x,y,w:Math.max(...boxes.map(b=>b.x+b.w))-x,h:Math.max(...boxes.map(b=>b.y+b.h))-y};
 }
 function cardBox(id){
-  const el=nodeElement(id);
-  return {...position(id),w:el.offsetWidth,h:el.offsetHeight+12}; // Include the connector below the card.
+  return {...position(id),w:WIDTH,h:cardHeight(id)+12}; // Include the connector below the card.
 }
 function collectionUnits(ids,flat=false){
   const selected=new Set(ids),lanes=new Map();
@@ -785,7 +788,7 @@ function arrangeGroups(resized){
           const x=l.origin.x+col*(WIDTH+66),p=position(id);
           if(!resized||p?.x!==x||p?.y!==y){placeNode(id,x,y);resized?.add(id);}
         }
-        height=Math.max(height,nodeElement(id)?.offsetHeight||removedHeight||155);
+        height=Math.max(height,cardHeight(id)||removedHeight||155);
       }
       y+=height+65;
     }
@@ -1005,6 +1008,12 @@ function absorbReferenceGroups(){
 }
 let resizeFrame=0;
 const measuredHeights=new WeakMap();
+// Cards have fixed width. Read their border boxes together before positioning
+// any row. ResizeObserver keeps this current as images, fonts and panels settle.
+function cardHeight(id){
+  const el=nodeElement(id);
+  return el?(measuredHeights.get(el)??el.offsetHeight):0;
+}
 const resizedNodes=new Set();
 const observeSizes=new ResizeObserver(entries=>{
   for(const {target,borderBoxSize} of entries){
@@ -1054,7 +1063,7 @@ function syncCamera(){
   if($('zoom').textContent!==zoomLabel)$('zoom').textContent=zoomLabel;
   positionPopups();
   if(syncedZoom!==camera.z&&state.draft){
-    if(state.draft.textSource)drawEdges();
+    if(state.draft.textSource)drawDraftEdges();
     paintPromptMentions();
   }
   syncedZoom=camera.z;
@@ -1644,7 +1653,11 @@ function updateLaneLayers(raise){
 }
 function bringLaneForward(id){
   if(!id||state.laneStack?.at(-1)===id)return;
-  updateLaneLayers(id);drawEdges();save();
+  updateLaneLayers(id);
+  for(const plane of $('edges').querySelectorAll('[data-edge-lane]')){
+    plane.style.zIndex=(laneLayers.get(plane.dataset.edgeLane)||0)+1;
+  }
+  save();
 }
 const progressBeams=new WeakMap();
 const filmWaiting=new WeakMap();
@@ -1820,13 +1833,13 @@ function renderBoard(incremental=false){
   syncCamera();
   const geometry=JSON.stringify([collections,state.removedNodes,[...equivalentImages],state.lanes.map(l=>
     [l.id,l.grid,l.origin,l.frameWidth,l.pinned,l.tidied,l.imagesOnly,l.folded,l.parent,l.sources,l.turnSources])]);
-  if(!incremental||structureChanged||geometry!==boardGeometry)arrangeGroups();
-  else if(changed.size)arrangeGroups(changed);
-  boardGeometry=geometry;
   for(const id of changed){
     const el=nodeElement(id);
     if(el)measuredHeights.set(el,el.offsetHeight);
   }
+  if(!incremental||structureChanged||geometry!==boardGeometry)arrangeGroups();
+  else if(changed.size)arrangeGroups(changed);
+  boardGeometry=geometry;
   for(const id of pendingResultWaves)animateResult(id);
   pendingResultWaves.clear();
   coachPanel?.reconcile();
@@ -1834,12 +1847,14 @@ function renderBoard(incremental=false){
 function endpoint(id,edge){
   id=equivalentImages.get(id)||id;
   const el=nodeElement(id),p=position(id);if(!el||!p)return null;
-  if(edge==='right')return {x:p.x+WIDTH,y:p.y+el.offsetHeight*.5};
-  if(edge==='left')return {x:p.x,y:p.y+el.offsetHeight*.5};
-  return {x:p.x+WIDTH/2,y:p.y+el.offsetHeight+8};
+  const height=cardHeight(id);
+  if(edge==='right')return {x:p.x+WIDTH,y:p.y+height*.5};
+  if(edge==='left')return {x:p.x,y:p.y+height*.5};
+  return {x:p.x+WIDTH/2,y:p.y+height+8};
 }
 reducedWireMotion.addEventListener('change',drawEdges);
-const sequenceLinks=new Map(),complexEndpoints=new Set();
+const sequenceLinks=new Map(),referenceGroups=new Map();
+const edgeMarkup=new WeakMap();
 let highlightedLinks=new Set(),draftWireHits=[];
 function wireGradientVector(a,b){
   const dx=b.x-a.x,dy=b.y-a.y;
@@ -1883,71 +1898,161 @@ function sequenceGeometry(l,from,to){
   const d=Math.min(125,Math.max(5,Math.abs(b.x-a.x)*.44));
   return {a,b,wrap:false,d:'M '+a.x+' '+a.y+' C '+[a.x+d,a.y,b.x-d,b.y].join(' ')+' '+b.x+' '+b.y};
 }
+function scheduleDragGeometry(g){
+  if(!g.geometryFrame)g.geometryFrame=requestAnimationFrame(()=>updateDragGeometry(g));
+}
 function updateDragGeometry(g){
+  g.geometryFrame=0;
   const moved=g.movedIds||=new Set(g.members.map(m=>m.id));
   const lanes=g.movedLanes||=new Set(g.members.map(m=>nodeElement(m.id)?.dataset.lane));
   positionFrames(lanes);updateMovedEdges(moved);
 }
 function updateMovedEdges(moved){
-  if(state.draft||pendingMenu||[...moved].some(id=>complexEndpoints.has(id))){drawEdges();return;}
-  const links=new Set();
-  for(const id of moved)for(const link of sequenceLinks.get(id)||[])links.add(link);
+  const links=new Set(),groups=new Set();
+  for(const id of moved){
+    for(const link of sequenceLinks.get(id)||[])links.add(link);
+    for(const group of referenceGroups.get(id)||[])groups.add(group);
+  }
+  for(const group of groups)routeReferences(group);
+  if(state.draft||pendingMenu||gesture?.kind==='wire')drawDraftEdges();
   for(const link of links){
     const geom=sequenceGeometry(link.lane,link.from,link.to);
     if(!geom)continue;
     link.a=geom.a;link.b=geom.b;
+    edgeMarkup.delete(link.path.ownerSVGElement);
     link.path.setAttribute('d',geom.d);link.path.classList.toggle('row-wrap',geom.wrap);
-    if(link.gradient){
-      const {dx,dy,...coords}=wireGradientVector(geom.a,geom.b);
-      for(const [name,value] of Object.entries(coords))link.gradient.setAttribute(name,value);
-      link.gradient.querySelector('animateTransform')?.setAttribute('to',dx+' '+dy);
+    if(link.gradient)moveGradient(link.gradient,geom.a,geom.b);
+  }
+}
+function moveGradient(gradient,a,b){
+  const {dx,dy,...coords}=wireGradientVector(a,b);
+  for(const [name,value] of Object.entries(coords))gradient.setAttribute(name,value);
+  gradient.querySelector('animateTransform')?.setAttribute('to',dx+' '+dy);
+}
+function verticalCurve(a,b){
+  const d=Math.min(125,Math.max(22,Math.abs(b.y-a.y)*.44));
+  return 'M '+a.x+' '+a.y+' C '+[a.x,a.y+d,b.x,b.y-d].join(' ')+' '+b.x+' '+b.y;
+}
+// Reuse the transient SVG while dragging. Neither the static planes nor the
+// animation clocks of the live gradients need to restart as the cursor moves.
+let draftPlane;
+function drawDraftEdges(){
+  const wires=[];
+  function draftWires(ids,target,type='live',removable=false){
+    for(const id of new Set(ids.filter(Boolean).map(id=>equivalentImages.get(id)||id))){
+      const a=endpoint(id,'bottom');
+      if(a)wires.push({a,b:target,type,source:removable?id:null});
+    }
+  }
+  if(state.draft){
+    const target=state.draft.textSource?{x:state.draft.x,y:state.draft.y+26*composerScale()/camera.z}:state.draft;
+    draftWires([state.draft.textSource,state.parent,...state.selected.map(r=>r.id)],target,state.draft.textSource?'text-wire':'live',!busy);
+  }
+  if(gesture?.kind==='wire'&&previewEnd){
+    const refs=state.draft?[]:gesture.refs;
+    draftWires([gesture.id,...refs.map(r=>r.id)],previewEnd);
+  }
+  if(pendingMenu){
+    draftWires([pendingMenu.id,...pendingMenu.refs.map(r=>r.id)],pendingMenu.point);
+  }
+  if(!wires.length){
+    draftPlane?.remove();draftPlane=null;draftWireHits=[];
+  }else{
+    const signature=JSON.stringify(wires.map(w=>[w.type,w.source]));
+    if(draftPlane?.dataset.signature!==signature){
+      draftPlane?.remove();
+      draftPlane=document.createElementNS('http://www.w3.org/2000/svg','svg');
+      draftPlane.setAttribute('width','1');draftPlane.setAttribute('height','1');
+      draftPlane.dataset.signature=signature;
+      draftPlane.innerHTML=wires.map(({a,b,type,source},i)=>{
+        const id='draft-wire-'+i;
+        return '<defs>'+wireGradient(id,a,b)+'</defs><path class="edge '+type+'" style="stroke:url(#'+id+')"/>'+
+          (source?'<path class="draft-wire-hit" data-source="'+escape(source)+'"/>':'');
+      }).join('');
+      $('edges').append(draftPlane);
+      draftWireHits=[...draftPlane.querySelectorAll('.draft-wire-hit')];
+    }
+    draftPlane.style.zIndex=laneLayers.size*5;
+    let el=draftPlane.firstElementChild;
+    for(const {a,b,source} of wires){
+      moveGradient(el.firstElementChild,a,b);
+      const path=verticalCurve(a,b);
+      el=el.nextElementSibling;
+      el.setAttribute('d',path);
+      if(source){el=el.nextElementSibling;el.setAttribute('d',path);}
+      el=el.nextElementSibling;
+    }
+  }
+  if(!draftWireHits.some(path=>path.dataset.source===cutDraftWire.dataset.source))cutDraftWire.hidden=true;
+}
+// Siblings share side slots. Moving one reference can change the routing of
+// the other paths entering the same target, but not any unrelated group.
+function routeReferences(group){
+  const p=position(group.to);
+  let side=0;
+  for(const link of group.links){
+    const a=endpoint(link.from,'bottom');
+    if(Math.abs(p.x+WIDTH/2-a.x)>WIDTH&&p.y<a.y+70){
+      const left=a.x<p.x+WIDTH/2;
+      const b={x:left?p.x:p.x+WIDTH,y:p.y+58+side++*24};
+      const dx=Math.min(155,Math.abs(a.x-b.x)*.45);
+      link.d='M '+a.x+' '+a.y+' C '+a.x+' '+(a.y+55)+' '+(b.x+(left?-dx:dx))+' '+b.y+' '+b.x+' '+b.y;
+    }else link.d=verticalCurve(a,{x:p.x+WIDTH/2,y:p.y});
+    if(link.path){
+      edgeMarkup.delete(link.path.ownerSVGElement);
+      link.path.setAttribute('d',link.d);
     }
   }
 }
 function drawEdges(){
-  sequenceLinks.clear();complexEndpoints.clear();highlightedLinks.clear();
-  const links=[];
-  const layers=[];
+  highlightOutgoingEdges([]);
+  sequenceLinks.clear();referenceGroups.clear();
+  const links=[],references=[],layers=[];
   let paths=[],arrow='';
-  const plane=(z,content)=>'<svg width="1" height="1" style="z-index:'+z+'">'+content.join('')+'</svg>';
-  let draftWireCount=0;
-  function curve(a,b,type,source=null){
-    if(!a||!b)return;
-    const d=Math.min(125,Math.max(22,Math.abs(b.y-a.y)*.44));
-    const curvePath='M '+a.x+' '+a.y+' C '+[a.x,a.y+d,b.x,b.y-d].join(' ')+' '+b.x+' '+b.y;
-    let paint='';
-    if(type==='live'||type==='text-wire'){
-      const id='draft-wire-'+draftWireCount++;
-      paths.push('<defs>'+wireGradient(id,a,b)+'</defs>');
-      paint='style="stroke:url(#'+id+')" ';
+  // A new result changes the sequence in its lane. Retain the other SVG
+  // subtrees when their paths, markers and dependencies still match.
+  const container=$('edges');
+  draftPlane?.remove();draftPlane=null;
+  const previous=new Map([...container.children].map(el=>[el.dataset.edgeLane,el]));
+  function plane(z,content,id){
+    const markup=content.join('');
+    let el=previous.get(id);
+    previous.delete(id);
+    if(!el){
+      el=document.createElementNS('http://www.w3.org/2000/svg','svg');
+      el.setAttribute('width','1');el.setAttribute('height','1');
+      if(id)el.dataset.edgeLane=id;
     }
-    paths.push('<path class="edge '+type+'" '+paint+'d="'+curvePath+'"/>');
-    if(source)paths.push('<path class="draft-wire-hit" data-source="'+escape(source)+'" d="'+curvePath+'"/>');
-  }
-  function draftWires(ids,target,type='live',removable=false){
-    for(const id of new Set(ids.filter(Boolean).map(id=>equivalentImages.get(id)||id))){
-      curve(endpoint(id,'bottom'),target,type,removable?id:null);
+    if(edgeMarkup.get(el)!==markup){
+      el.innerHTML=markup;
+      edgeMarkup.set(el,markup);
     }
+    el.style.zIndex=z;
+    return el;
   }
   function referenceWires(ids,first,visibleOrder,drawn,parent){
     const targetIndex=visibleOrder.get(first.id);
-    const p=position(first.id);
+    const group={to:first.id,links:[]};
     const sources=new Set(ids.filter(Boolean).map(id=>equivalentImages.get(id)||id));
-    let i=0;
     for(const id of sources){
       // The sequence already connects earlier cards and the adjacent inline reference.
       if((visibleOrder.get(id)??Infinity)<=targetIndex+1)continue;
       const key=JSON.stringify([id,first.id]);
       if(drawn.has(key))continue;
       const a=endpoint(id,'bottom');if(!a)continue;
-      drawn.add(key);complexEndpoints.add(id);complexEndpoints.add(first.id);
+      drawn.add(key);
       const type=id===(equivalentImages.get(parent)||parent)?'branch':'reference';
-      if(Math.abs(p.x+WIDTH/2-a.x)>WIDTH&&p.y<a.y+70){
-        const left=a.x<p.x+WIDTH/2;
-        const b={x:left?p.x:p.x+WIDTH,y:p.y+58+i++*24};
-        const dx=Math.min(155,Math.abs(a.x-b.x)*.45);
-        paths.push('<path class="edge '+type+'" d="M '+a.x+' '+a.y+' C '+a.x+' '+(a.y+55)+' '+(b.x+(left?-dx:dx))+' '+b.y+' '+b.x+' '+b.y+'"/>');
-      }else curve(a,{x:p.x+WIDTH/2,y:p.y},type);
+      group.links.push({from:id,type});
+    }
+    if(!group.links.length)return;
+    for(const id of [group.to,...group.links.map(link=>link.from)]){
+      if(!referenceGroups.has(id))referenceGroups.set(id,[]);
+      referenceGroups.get(id).push(group);
+    }
+    routeReferences(group);
+    for(const link of group.links){
+      paths.push('<path class="edge '+link.type+'" d="'+link.d+'"/>');
+      references.push(link);
     }
   }
   for(const [i,l] of state.lanes.entries()){
@@ -1973,26 +2078,19 @@ function drawEdges(){
     }
     if(paths.length){
       if(nodes.length>1)paths.unshift('<defs><marker id="'+arrow+'" markerWidth="6" markerHeight="6" refX="5" refY="3" orient="auto" markerUnits="strokeWidth"><path d="M0,0 L6,3 L0,6 Z"/></marker></defs>');
-      layers.push(plane((laneLayers.get(l.id)||0)+1,paths));
+      layers.push(plane((laneLayers.get(l.id)||0)+1,paths,l.id));
     }
   }
-  paths=[];
-  if(state.draft){
-    const target=state.draft.textSource?{x:state.draft.x,y:state.draft.y+26*composerScale()/camera.z}:state.draft;
-    draftWires([state.draft.textSource,state.parent,...state.selected.map(r=>r.id)],target,state.draft.textSource?'text-wire':'live',!busy);
-  }
-  if(gesture?.kind==='wire'&&previewEnd){
-    const refs=state.draft?[]:gesture.refs;
-    draftWires([gesture.id,...refs.map(r=>r.id)],previewEnd);
-  }
-  if(pendingMenu){
-    draftWires([pendingMenu.id,...pendingMenu.refs.map(r=>r.id)],pendingMenu.point);
-  }
-  if(paths.length)layers.push(plane(laneLayers.size*5,paths));
   if(links.length)layers.unshift(plane(0,['<defs><marker id="selected-sequence-arrow" markerWidth="6" markerHeight="6" refX="5" refY="3" orient="auto"><path d="M0,0 L6,3 L0,6 Z"/></marker></defs>']));
-  $('edges').innerHTML=layers.join('');
-  draftWireHits=[...$('edges').querySelectorAll('.draft-wire-hit')];
-  if(!draftWireHits.some(path=>path.dataset.source===cutDraftWire.dataset.source))cutDraftWire.hidden=true;
+  for(const el of previous.values())el.remove();
+  let cursor=container.firstElementChild;
+  for(const el of layers){
+    if(el===cursor)cursor=el.nextElementSibling;
+    else container.insertBefore(el,cursor);
+  }
+  drawDraftEdges();
+  const referencePaths=$('edges').querySelectorAll('path.reference,path.branch');
+  references.forEach((link,i)=>link.path=referencePaths[i]);
   const pathsInOrder=$('edges').querySelectorAll('path.sequence');
   links.forEach((link,i)=>{
     link.path=pathsInOrder[i];
@@ -2671,11 +2769,16 @@ function renderComposer(ctx,busy){
   positionPopups();
 }
 function update(incremental=false){renderBoard(incremental);renderPanel();save();}
-function closeMenu(){pendingMenu=null;menu.hidden=true;drawEdges();}
+function closeMenu(){
+  if(!pendingMenu&&menu.hidden)return;
+  pendingMenu=null;menu.hidden=true;drawDraftEdges();
+  if(readyLanes.size)scheduleHistoryPaint();
+}
 function beginDraft(point,refs=[],parent=null,textSource=null,guide=null){
   if(busy)return;
   if(refs.length>12){notice('一次最多引用 12 个素材，请缩小选区。');return;}
   pendingMenu=null;menu.hidden=true;
+  if(readyLanes.size)scheduleHistoryPaint();
   state.draft={...point,textSource,guide,draftId:uid(),localOnly:!textSource&&!parent&&!refs.length};state.parent=parent;
   state.selected=refs;state.prompt='';if(parent)state.engine=chatOrigin(parent)?'real':'demo';else if(refs.some(r=>['real','upload'].includes(findNode(r.id)?.lane.kind)))state.engine='real';
   update();revealPopup(composer,point);$('prompt').focus({preventScroll:true});
@@ -2728,7 +2831,7 @@ function openSourceActions(id,point,other=null){
     '<button data-action="generate" '+(id&&!refs.length?'disabled':'')+'>'+(!id?'新建生成节点':hasNonImages?'引用 '+refs.length+' 个素材':refs.length>1?'组合 '+refs.length+' 张参考图':'引用图片生成')+'<small>'+(!id?'从新的创作要求开始':'使用选中的参考素材')+'</small></button>'+
     (id?'<button data-action="text">文本<small>'+(chatOrigin(id)?'继续当前 Codex 对话':'使用这张卡片开始对话')+'</small></button>':'')+
     roots.map(root=>'<button data-action="fork" data-root="'+escape(root)+'">从 '+escape(targetCode(root))+' 分支<small>继承到该轮，并带入所选参考素材</small></button>').join('');
-  revealPopup(menu,point);drawEdges();
+  revealPopup(menu,point);drawDraftEdges();
 }
 function promptForNode(id){
   const hit=findNode(id);
@@ -4120,11 +4223,16 @@ async function applyExpandedResults(lane,data){
     }else node.title=node.expansionIssue?'扩图未通过检查':composed.length?'Codex · 扩图':'扩图待合成';
   }
 }
+const latestHistoryRead=new WeakMap();
 async function refreshLane(l,includeTitle=true){
   const revision=redoRevision.get(l);
+  const request={},thread=l.threadId,job=l.generation,mounted=state.lanes.includes(l);
+  latestHistoryRead.set(l,request);
+  const stale=()=>latestHistoryRead.get(l)!==request||redoRevision.get(l)!==revision||
+    l.threadId!==thread||(mounted&&!state.lanes.includes(l));
   const previousTitle=l.title;
   const data=await api('history',{id:l.threadId,includeTitle,includeQueue:Boolean(l.queued?.length)});
-  if(redoRevision.get(l)!==revision)return;
+  if(stale()||l.generation!==job)return;
   // Historical imports are read before their lane mounts. Only watch work
   // that ran on the open board, including a queued turn resolved in one poll.
   let watch;
@@ -4153,9 +4261,11 @@ async function refreshLane(l,includeTitle=true){
     l.lastRunAt=Math.max(l.lastRunAt||0,(latest?.startedAt||latest?.completedAt||data.updatedAt||0)*1000);
   }
   if(l.queued?.length)await reconcileQueue(l,data,watch);
+  if(stale())return;
   if(l.expansions){
+    const generation=l.generation;
     await applyExpandedResults(l,data);
-    if(redoRevision.get(l)!==revision)return;
+    if(stale()||generation!==l.generation)return;
   }
   const pending=l.pendingText;
   if(pending&&!data.nodes.some(n=>n.turnId===pending.turnId))data.nodes.push(pending);
@@ -4180,15 +4290,28 @@ async function refreshLane(l,includeTitle=true){
     if(first&&!awaitingResult(first.status))delete l.pendingText;
   }
 }
+async function imageReady({data}){
+  const active=state.lanes.filter(needsHistory);
+  // Also accept the legacy unscoped signal and newly queued turns whose
+  // server ID has not yet appeared in the local activity snapshot.
+  if(active.length>1&&/^[a-f0-9]{64}$/.test(data)){
+    const matches=await Promise.all(active.map(async lane=>{
+      const id=latestTurnActivity.get(lane)?.id||lane.generation?.turnId||lane.pendingText?.turnId;
+      if(!id)return false;
+      const bytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(session+':'+id));
+      return Array.from(new Uint8Array(bytes),b=>b.toString(16).padStart(2,'0')).join('')===data;
+    }));
+    const targets=active.filter((_,i)=>matches[i]);
+    if(targets.length)return sync(true,targets);
+  }
+  return sync(true,active);
+}
 function watchImageEvents(){
   const needed=!document.hidden&&state.lanes.some(l=>l.threadId&&(conversationRunning(l)||l.queued?.length));
   if(!needed){imageEvents?.close();imageEvents=null;return;}
   if(imageEvents)return;
   imageEvents=new EventSource('/api/image-events');
-  imageEvents.addEventListener('image-ready',()=>{
-    if(syncing)imageRefreshPending=true;
-    else void sync(true);
-  });
+  imageEvents.addEventListener('image-ready',imageReady);
   imageEvents.addEventListener('activity-ready',()=>scheduleTurnActivity(0));
 }
 function scheduleTurnActivity(delay){
@@ -4234,7 +4357,8 @@ async function pollTurnActivity(){
       }
     }
     if(changed){renderBotStatus();watchImageEvents();if(composerContext().draft?.guide)renderPanel();else if(composerContext().draft)refreshPrediction();}
-    if(!syncing&&state.lanes.some(lane=>activityHistoryRefresh.has(lane)))void sync(true);
+    const changedLanes=lanes.filter(lane=>activityHistoryRefresh.has(lane));
+    if(changedLanes.length)void sync(true,changedLanes);
   }finally{
     activityPolling=false;
     const again=activityRequested;
@@ -4247,28 +4371,94 @@ document.addEventListener('visibilitychange',()=>{
   lastActivitySweep=0;
   scheduleTurnActivity(0);
 });
-async function sync(pendingOnly=false){
-  if(syncing||busy||gesture||pendingMenu||($('modal').open&&!$('dialogBody').querySelector('.turn-list')))return;syncing=true;
-  const lanes=state.lanes.filter(l=>l.threadId&&(!pendingOnly||activityHistoryRefresh.has(l)||l.pendingText||conversationRunning(l)||l.nodes.some(n=>awaitingResult(n.status)&&n.turnId!==l.generation?.turnId)||l.queued?.length));
-  for(const l of lanes)activityHistoryRefresh.delete(l);
-  try{
-    await Promise.all(lanes.map(async l=>{try{await refreshLane(l,!pendingOnly);if(l.startTurn && l.nodes.some(n=>n.assets.length&&n.kind!=='inputImage')&&state.last?.startsWith(l.id+'_'))state.last=l.nodes.filter(n=>n.assets.length&&n.kind!=='inputImage').at(-1).id;}catch(e){l.warning=e.message;}}));
-    if(lanes.length&&!gesture){
-      update(true);
-      const detailView=$('modal').open?$('dialogBody').querySelector('[data-detail-node]'):null;
-      const detailId=detailView?.dataset.detailNode;
-      if(detailId&&!detailView.querySelector('[data-clarification-node]')&&findNode(detailId)?.node.clarification)detail(detailId);
-      const view=$('modal').open&&$('dialogBody').querySelector('.turn-list');
-      const lane=view&&lanes.find(l=>l.id===view.dataset.lane);
-      if(lane){
-        const top=view.scrollTop,tail=view.scrollHeight-top-view.clientHeight<8;
-        showTranscript(lane,findNode(view.dataset.nodeId)?.node);
-        const next=$('dialogBody').querySelector('.turn-list');next.scrollTop=tail?next.scrollHeight:top;
-      }
+function needsHistory(l){
+  return l.threadId&&(activityHistoryRefresh.has(l)||l.pendingText||conversationRunning(l)||
+    l.nodes.some(n=>awaitingResult(n.status)&&n.turnId!==l.generation?.turnId)||l.queued?.length);
+}
+const historyJobs=new WeakMap(),readyLanes=new Set();
+let historyFrame=0,historyRetry=0,sweeping=false;
+function scheduleHistoryPaint(){
+  if(!historyFrame&&!historyRetry)historyFrame=requestAnimationFrame(paintHistory);
+}
+function paintHistory(){
+  cancelAnimationFrame(historyFrame);historyFrame=0;
+  clearTimeout(historyRetry);historyRetry=0;
+  if(!readyLanes.size)return;
+  if(gesture||pendingMenu)return; // clearGesture / closeMenu resume the paint.
+  if(busy){historyRetry=setTimeout(paintHistory,80);return;}
+  const lanes=state.lanes.filter(l=>readyLanes.has(l));
+  readyLanes.clear();
+  if(!lanes.length)return;
+  update(true);
+  const detailView=$('modal').open?$('dialogBody').querySelector('[data-detail-node]'):null;
+  const detailId=detailView?.dataset.detailNode;
+  if(detailId&&!detailView.querySelector('[data-clarification-node]')&&findNode(detailId)?.node.clarification)detail(detailId);
+  const view=$('modal').open&&$('dialogBody').querySelector('.turn-list');
+  const lane=view&&lanes.find(l=>l.id===view.dataset.lane);
+  if(lane){
+    const top=view.scrollTop,tail=view.scrollHeight-top-view.clientHeight<8;
+    showTranscript(lane,findNode(view.dataset.nodeId)?.node);
+    const next=$('dialogBody').querySelector('.turn-list');next.scrollTop=tail?next.scrollHeight:top;
+  }
+}
+// A timer can reuse an in-flight read. An actual completion signal may
+// postdate its snapshot, so coalesce such signals into one trailing read.
+function syncLane(l,{includeTitle,urgent=false,signal=false}){
+  activityHistoryRefresh.delete(l);
+  const current=historyJobs.get(l);
+  if(current){
+    if(signal)current.again=true;
+    return current.promise;
+  }
+  const job={again:false};
+  historyJobs.set(l,job);
+  job.promise=(async()=>{
+    try{
+      do{
+        job.again=false;
+        if(!state.lanes.includes(l))break;
+        try{
+          await refreshLane(l,includeTitle);
+          if(l.startTurn&&state.last?.startsWith(l.id+'_')){
+            const result=l.nodes.findLast(n=>n.assets.length&&n.kind!=='inputImage');
+            if(result)state.last=result.id;
+          }
+        }catch(e){l.warning=e.message;}
+        if(!state.lanes.includes(l))break;
+        readyLanes.add(l);
+        if(urgent||pendingResultWaves.size||job.again)scheduleHistoryPaint();
+        urgent=true;
+        includeTitle=false;
+      }while(job.again);
+    }finally{historyJobs.delete(l);}
+  })();
+  return job.promise;
+}
+async function sync(pendingOnly=false,targets){
+  if(!targets&&(busy||gesture||pendingMenu||($('modal').open&&!$('dialogBody').querySelector('.turn-list'))))return;
+  const active=targets||state.lanes.filter(needsHistory);
+  const urgent=active.map(l=>syncLane(l,{includeTitle:!pendingOnly,urgent:true,signal:Boolean(targets)}));
+  if(pendingOnly||sweeping){
+    await Promise.all(urgent);
+    return;
+  }
+  // Leave connections free for live results, image loading and the event
+  // stream. A slow history read must not hold the paint of a different lane.
+  sweeping=true;
+  const pending=new Set(active);
+  const idle=state.lanes.filter(l=>l.threadId&&!pending.has(l));
+  let index=0;
+  async function worker(){
+    while(index<idle.length){
+      const lane=idle[index++];
+      await syncLane(lane,{includeTitle:true});
     }
+  }
+  try{
+    await Promise.all([...urgent,...Array.from({length:Math.min(3,idle.length)},worker)]);
   }finally{
-    syncing=false;
-    if(imageRefreshPending){imageRefreshPending=false;void sync(true);}
+    sweeping=false;
+    paintHistory();
   }
 }
 setInterval(()=>{if(!document.hidden)sync();},25000);
@@ -6308,7 +6498,7 @@ function boxSelection(g,p){
   for(const [id,el] of elements){
     if(seen.has(id)||el.matches('.pending-card,.delivery-card'))continue;
     const pos=position(id);
-    if(!pos||pos.x>b.x||pos.y>b.y||pos.x+el.offsetWidth<a.x||pos.y+el.offsetHeight<a.y)continue;
+    if(!pos||pos.x>b.x||pos.y>b.y||pos.x+WIDTH<a.x||pos.y+cardHeight(id)<a.y)continue;
     const n=findNode(id)?.node;
     if(!n||(state.draft&&!resolveReference({id,index:n.activeAsset||0})))continue;
     if(state.draft&&refs.length>=12){g.limited=true;continue;}
@@ -6339,6 +6529,10 @@ function startDragCopy(g){
   return true;
 }
 function clearGesture(keepCopy=false){
+  if(gesture?.geometryFrame){
+    cancelAnimationFrame(gesture.geometryFrame);
+    updateDragGeometry(gesture);
+  }
   if(gesture?.copyLane&&!keepCopy){
     state.lanes=state.lanes.filter(l=>l!==gesture.copyLane);
     for(const {id} of gesture.members){
@@ -6351,8 +6545,9 @@ function clearGesture(keepCopy=false){
   if(gesture?.el)gesture.el.classList.remove('dragged','wire-source');
   const wasPan=gesture?.kind==='pan';
   gesture=null;previewEnd=null;viewport.classList.remove('wiring','grabbing');
+  if(readyLanes.size)scheduleHistoryPaint();
   if(wasPan){if(cameraFrame)syncCamera();}
-  else drawEdges();
+  else if(draftPlane)drawDraftEdges();
 }
 const touches=new Map();
 let lastTap=null;
@@ -6461,16 +6656,16 @@ viewport.addEventListener('pointermove',e=>{
       pinNode(m.id);
       placeNode(m.id,m.x+dx/camera.z,m.y+dy/camera.z);
     }
-    g.el?.classList.add('dragged');updateDragGeometry(g);
+    g.el?.classList.add('dragged');scheduleDragGeometry(g);
   }
   if(g.kind==='group'){
     const x=dx/camera.z,y=dy/camera.z;
     g.lane.origin={x:g.anchor.x+x,y:g.anchor.y+y};
     for(const m of g.members)placeNode(m.id,m.x+x,m.y+y);
-    updateDragGeometry(g);
+    scheduleDragGeometry(g);
   }
-  if(g.kind==='wire'){previewEnd=worldAt(p.x,p.y);drawEdges();}
-  if(g.kind==='draft'){state.draft={...state.draft,x:g.origin.x+dx/camera.z,y:g.origin.y+dy/camera.z};positionPopups();drawEdges();}
+  if(g.kind==='wire'){previewEnd=worldAt(p.x,p.y);drawDraftEdges();}
+  if(g.kind==='draft'){state.draft={...state.draft,x:g.origin.x+dx/camera.z,y:g.origin.y+dy/camera.z};positionPopups();drawDraftEdges();}
 });
 viewport.addEventListener('pointerup',e=>{
   touches.delete(e.pointerId);

@@ -271,8 +271,11 @@ async function rpc(method, params) {
 // Reading history never acquires a writer. Each writing client exits when its work is done.
 const writers=new Map();
 const imageSubscribers=new Set();
-function notifyCanvas(event){
-  for(const res of imageSubscribers)res.write('event: '+event+'\ndata: 1\n\n');
+function notifyCanvas(event,turnId){
+  // The event stream has no token header. Send only an opaque per-session
+  // hint, never a raw thread/turn ID or a path. Old clients ignore the data.
+  const hint=turnId?createHash('sha256').update(token+':'+turnId).digest('hex'):'1';
+  for(const res of imageSubscribers)res.write('event: '+event+'\ndata: '+hint+'\n\n');
 }
 class TurnWriter extends Codex {
   constructor(experimentalApi=false,tool){
@@ -298,7 +301,7 @@ class TurnWriter extends Codex {
     if(method==='item/completed'&&p.item?.type==='imageGeneration'&&(p.item.savedPath||p.item.result)){
       // The authenticated history endpoint supplies the image. This wake-up
       // carries no conversation or asset data.
-      notifyCanvas('image-ready');
+      notifyCanvas('image-ready',p.turnId);
     }
     if(method==='turn/started'){
       predictions.invalidate(this.id);

@@ -137,7 +137,7 @@ export function imageService({vault,records,storeImage,uploads,notify,request=re
       const save=async value=>{
         await records.write(value,'sunburst',turnId);
         rendering.delete(turnId);
-        notify('image-ready');
+        notify('image-ready',turnId);
       };
       try{
         const body=await imageRequest(args,files,quality);

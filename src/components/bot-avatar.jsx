@@ -7,7 +7,14 @@ export {mountComposerBeam, mountProgressBeam, mountVoiceInput} from './composer-
 
 export function mountTaskAvatar(host,{coach=false}={}){
   if(coach)return mountCoachAvatar(host);
-  const root=createRoot(host.querySelector('.bot-stage'));
+  const stage=host.querySelector('.bot-stage');
+  const root=createRoot(stage);
+  // Keep the poster fade local. A :has([style]) selector invalidates styles
+  // across the board on every coordinate change and avatar animation frame.
+  const ready=new MutationObserver(()=>{
+    host.classList.toggle('avatar-ready',Boolean(stage.querySelector('canvas[style*="opacity: 1"]')));
+  });
+  ready.observe(stage,{subtree:true,childList:true,attributeFilter:['style']});
   let last='';
   return {
     update(type,state,paused){
@@ -17,6 +24,6 @@ export function mountTaskAvatar(host,{coach=false}={}){
       root.render(<BotAvatar type={type} face="eyes" shading="fabric" theme="dark"
         size={36} state={state} paused={paused} jumpHeight={12} jumpEvery={12}/>);
     },
-    remove(){root.unmount();}
+    remove(){ready.disconnect();host.classList.remove('avatar-ready');root.unmount();}
   };
 }

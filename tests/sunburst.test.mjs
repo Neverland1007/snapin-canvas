@@ -110,7 +110,7 @@ test('工具调用期间按轮次报告生图进度，写入结果后才结束�
   const service=imageService({
     vault:async()=>'test',request:async()=>{started.resolve();await blocked.promise;throw Error('offline')},
     records:{write:async()=>{assert(service.startedAt('one'));events.push('saved')}},
-    notify:event=>events.push(event)
+    notify:(event,turnId)=>events.push([event,turnId])
   });
   const tool=await service.prepare([]);
   t.after(()=>{blocked.resolve();tool.close()});
@@ -124,7 +124,7 @@ test('工具调用期间按轮次报告生图进度，写入结果后才结束�
   assert((await result).result.isError);
   await call(tool);
   assert.equal(service.startedAt('one'),undefined);
-  assert.deepEqual(events,['activity-ready','saved','image-ready']);
+  assert.deepEqual(events,[['activity-ready',undefined],'saved',['image-ready','one']]);
 });
 
 test('中途中断、撤销或错误图片不会切回内置生图或重发',async t=>{
