@@ -99,6 +99,7 @@ header {height:var(--board-header-height);padding:0 38px 0 24px;display:flex;ali
 .pic{width:100%;border-radius:var(--node-radius);background:var(--node)}
 .pic img{display:block;width:100%;height:auto;object-fit:contain;border-radius:var(--node-radius);-webkit-user-drag:none}
 .card .pic > img {max-height:240px}
+.card .pic > img[data-board-src]:not([src]){visibility:hidden}
 .card .pic{box-shadow:0 0 0 2px var(--node-border,transparent)}
 .card.selected .pic,.card.target .pic,.card:focus-visible .pic{outline:2px solid #aaa;outline-offset:3px}
 .textpic{min-height:112px;max-height:152px;border:1px solid var(--rule);padding:10px 12px;font-size:14px;line-height:1.55;color:var(--bright);overflow:hidden;overflow-wrap:anywhere;border-radius:var(--node-radius)}

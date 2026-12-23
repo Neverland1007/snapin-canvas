@@ -16,6 +16,8 @@ import {desktopPredictions} from '../prediction/desktop.mjs';
 import {largeExpansionService} from '../editor/large-expansion.mjs';
 import {importShare} from '../integrations/share-import.mjs';
 import {projectLimit,projectStorage} from './project-storage.mjs';
+import {historyReader,referenceCache} from './history-cache.mjs';
+import {boardImages} from './board-images.mjs';
 import {coachService} from '../coach/service.mjs';
 import {boardStorage} from '../coach/profile.mjs';
 import {imageService,keychain,sunburstNode} from './sunburst.mjs';
@@ -400,12 +402,14 @@ async function legacyAssetTimes(board){
   }
   return times;
 }
-async function localInputImage(input){
+const cachedReference=referenceCache(storeImage,uploadPath);
+const cardImages=boardImages({uploadPath,fileFor});
+const histories=historyReader(rpc);
+async function localInputImage(input,inputs){
   if(input.type==='localImage'){
     if(!path.isAbsolute(input.path))throw Error('没有原图路径');
-    const stat=await fs.stat(input.path);
-    if(!stat.isFile()||stat.size>40*1024*1024)throw Error('原图无法读取');
-    return storeImage(await fs.readFile(input.path));
+    if(!inputs.has(input.path))inputs.set(input.path,cachedReference(input.path));
+    return inputs.get(input.path);
   }
   return inlineImage(input.url);
 }
@@ -667,17 +671,25 @@ function isClarification(item){return item.type==='agentMessage'&&item.questions
 function clarificationAnswerText(answers){
   return answers.map(a=>a.question+'\n'+a.answer).join('\n\n');
 }
-async function history(id,includeTitle=false,includeQueue=false) {
+async function history(id,includeTitle=false,includeQueue=false,fresh=true) {
   if (!validId(id)) throw Error('对话编号无效');
   const observedAt=Date.now();
   const queue=includeQueue?queueFingerprints(id):null;
   const images = (await fs.readdir(path.join(generated,id)).catch(()=>[])).filter(f=>/\.(png|jpe?g|webp|gif)$/i.test(f)).sort();
   const byName=new Map();
-  for (const name of images) {
-    const key=id+'/'+name;
-    const file=await fileFor(id,name);
-    byName.set(name,{key,url:'/media/'+id+'/'+encodeURIComponent(name),createdAt:Math.round((await fs.stat(file)).mtimeMs)});
-    media.set(key,file);
+  const inputs=new Map();
+  // Resolve independent files in bounded batches. Preserve the sorted order
+  // used to attach legacy images without an explicit turn.
+  for(let i=0;i<images.length;i+=12){
+    const batch=await Promise.all(images.slice(i,i+12).map(async name=>{
+      const file=await fileFor(id,name);
+      return {name,file,createdAt:Math.round((await fs.stat(file)).mtimeMs)};
+    }));
+    for(const {name,file,createdAt} of batch){
+      const key=id+'/'+name;
+      byName.set(name,{key,url:'/media/'+id+'/'+encodeURIComponent(name),createdAt});
+      media.set(key,file);
+    }
   }
   const assigned=new Set(),nodes=[],missing=[],turnStates=[],sunburstTurns=[],answeredQuestions=new Map();
   let workspace,outputRoot,threadInfo,latestItems=[];
@@ -691,17 +703,11 @@ async function history(id,includeTitle=false,includeQueue=false) {
       if(fromOutput)outputRoot??=fs.realpath(boardFolder).then(dir=>path.join(dir,'outputs'));
       if(!fromOutput||!inside(await outputRoot,file))throw Error('图片不在会话工作目录或项目输出目录内');
     }
-    const stat=await fs.stat(file);
-    if(!stat.isFile()||stat.size>40*1024*1024)throw Error('图片无法读取');
-    const data=await fs.readFile(file);
-    if(gifOnly&&!['GIF87a','GIF89a'].includes(data.toString('ascii',0,6)))throw Error('文件并非 GIF 动图');
-    return storeImage(data);
+    const key=gifOnly?'gif:'+file:file;
+    if(!inputs.has(key))inputs.set(key,cachedReference(file,gifOnly));
+    return inputs.get(key);
   }
-  const getTurns=async()=>{
-    let cursor;
-    do {
-      const page=await rpc('thread/turns/list',{threadId:id,limit:20,itemsView:'full',sortDirection:'asc',...(cursor?{cursor}:{})});
-      for (const t of page.data) {
+  const getTurns=()=>histories.read(id,async t=>{
         turnStates.push(turnState(t));
         latestItems=t.items;
         let apiImage=false;
@@ -732,7 +738,7 @@ async function history(id,includeTitle=false,includeQueue=false) {
               }
               if(b.type==='image'||b.type==='localImage'){
                 let image,reason='';
-                try{image=await localInputImage(b);}catch(e){
+                try{image=await localInputImage(b,inputs);}catch(e){
                   reason=e.code==='ENOENT'?'原文件已移走或临时文件已清理。':b.fileId?'此附件仅提供了文件编号。':'原附件无法读取或格式暂不支持。';
                 }
                 add(j,'inputImage','你 · 参考图',reason,image);
@@ -804,10 +810,7 @@ async function history(id,includeTitle=false,includeQueue=false) {
         }
         if(apiImage)sunburstTurns.push({turn:turnStates.at(-1),index:nodes.length});
         if (t.status==='completed') turns.set(id+'/'+t.id,true);
-      }
-      cursor=page.nextCursor;
-    } while(cursor);
-  };
+  },{fresh,available:file=>byName.has(path.basename(file))&&path.resolve(file)===path.join(generated,id,path.basename(file))});
   let warning='';
   try { await getTurns(); } catch(e) {
     throw Error('读取对话未完成，请重新同步。'+e.message);
@@ -1073,6 +1076,7 @@ async function submitTurn(body,textMode,prepareOnly=false) {
       const {thread}=await writer.call('thread/read',{threadId:body.redo.threadId,includeTurns:false});
       const imageSkill=!apiImage&&!skills.length&&await optionalImageMetadata(bundledImageSkill(thread.cwd),null);
       const dispatch=apiImage?apiPrompt:imageSkill?imageDispatchNote+[fileContext,textContext,body.prompt.trim()].filter(Boolean).join('\n\n'):text;
+      histories.forget(body.redo.threadId);
       return await redoGeneration({writer,body,records:generationStore,
         hasQueuedInput:async id=>Boolean((await queueFingerprints(id))?.length),
         input:[{type:'text',text:dispatch},...skills,...mentions,...(imageSkill?[imageSkill]:[]),...files.map(path=>({type:'localImage',path}))],
@@ -1284,7 +1288,11 @@ const server=http.createServer(async(req,res)=>{
       }
       if(url.pathname==='/api/artifact')return json(await storeArtifact(await readImageBody(req,artifactLimit),url.searchParams.get('ext')));
       if(url.pathname==='/api/voice-transcribe')return json({text:await transcribeVoice(await readImageBody(req,10*1024*1024))});
-      if(url.pathname==='/api/upload')return json(await storeImage(await readImageBody(req)));
+      if(url.pathname==='/api/upload'){
+        const asset=await storeImage(await readImageBody(req));
+        if(url.searchParams.has('board'))return json({asset,imageSizes:await cardImages.sizes([{assets:[asset]}])});
+        return json(asset);
+      }
       if(url.pathname==='/api/upload-original')return json(await largeImages.upload(req));
       if(url.pathname==='/api/prompt-library-read'||url.pathname==='/api/prompt-library-write'){
         const write=url.pathname.endsWith('-write');
@@ -1299,7 +1307,15 @@ const server=http.createServer(async(req,res)=>{
         const input=await readBody(req,['ensure','write','migrate'].includes(projectAction)?projectLimit:64000);
         const result=await storedProjects(projectAction,input);
         if(projectAction==='delete')await coach.remove(input.id);
-        if(projectAction==='read'&&result.project)result.project.assetFileTimes=await legacyAssetTimes(result.project.board);
+        if(projectAction==='read'&&result.project){
+          const {board}=result.project;
+          const [times,sizes]=await Promise.all([
+            legacyAssetTimes(board),
+            input.imageSizes===true?cardImages.sizes(board.lanes.flatMap(l=>[...l.nodes,...(l.referenceCopies||[])])):null
+          ]);
+          result.project.assetFileTimes=times;
+          if(sizes)result.project.imageSizes=sizes;
+        }
         return json(result);
       }
       const submitting=['/api/generate','/api/text','/api/steer'].includes(url.pathname);
@@ -1443,7 +1459,11 @@ const server=http.createServer(async(req,res)=>{
         await generationStore.write(pending.snapshot,'input',b.id,b.turnId);
         return json({});
       }
-      if(url.pathname==='/api/history')return json(await history(b.id,b.includeTitle===true,b.includeQueue===true));
+      if(url.pathname==='/api/history'){
+        const data=await history(b.id,b.includeTitle===true,b.includeQueue===true,b.fresh===true);
+        if(b.imageSizes===true)data.imageSizes=await cardImages.sizes(data.nodes);
+        return json(data);
+      }
       if(url.pathname==='/api/clarification'){
         if(!validId(b.requestId))throw Error('无效请求');
         const key='clarification/'+b.requestId;
@@ -1477,16 +1497,24 @@ const server=http.createServer(async(req,res)=>{
     }
     if(url.pathname.startsWith('/artifacts/'))return await serveArtifact(req,res,artifactFilename(url.pathname),url.searchParams.get('preview')==='1');
     let file;
-    if(url.pathname.startsWith('/uploads/')){
-      file=uploadPath(url.pathname.slice(9));
+    const uploaded=url.pathname.startsWith('/uploads/');
+    if(uploaded||url.pathname.startsWith('/media/')){
+      const [, , id, name]=url.pathname.split('/');
+      file=uploaded?uploadPath(url.pathname.slice(9)):await fileFor(id,decodeURIComponent(name));
+      const key=url.searchParams.get('board-preview');
+      if(key){
+        const bytes=await cardImages.preview(file,key);
+        if(!bytes){res.writeHead(404,{'Cache-Control':'no-store'});return res.end();}
+        res.writeHead(200,{'Content-Type':'image/png','Content-Length':bytes.length,'X-Content-Type-Options':'nosniff','Cache-Control':'private, max-age=31536000, immutable'});
+        return res.end(bytes);
+      }
+    }
+    if(uploaded){
       const stat=await fs.stat(file);
       res.writeHead(200,{'Content-Type':mime[path.extname(file)],'Content-Length':stat.size,'X-Content-Type-Options':'nosniff','Cache-Control':'private, max-age=31536000, immutable'});
       const stream=createReadStream(file);res.on('close',()=>stream.destroy());stream.on('error',()=>res.destroy());stream.pipe(res);return;
     }
-    else if(url.pathname.startsWith('/media/')){
-      const [, , id, name]=url.pathname.split('/');
-      file=await fileFor(id,decodeURIComponent(name));
-    }else{
+    if(!file){
       const relative=url.pathname==='/'?'index.html':url.pathname.slice(1);
       const redirect=legacyModules.get(relative);
       if(redirect){

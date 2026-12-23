@@ -75,6 +75,14 @@ let activityTimer=0,lastActivitySweep=0,activityPolling=false,activityRequested=
 const activityHistoryRefresh=new WeakSet();
 let pendingSnapshot=null,saving=null,saveError='',assetLoads=0;
 let projectId,projectMeta,state,projectEntries=[],projectAssetTimes={};
+// Ephemeral display hints never become part of snapshots or original assets.
+const boardImageSizes=new Map();
+function rememberImageSizes(sizes){
+  for(const [url,info] of Object.entries(sizes||{})){
+    if(info)boardImageSizes.set(url,info);
+    else boardImageSizes.delete(url);
+  }
+}
 let sharedPrompts={revision:-1,entries:[],categories:[]},promptRead=null;
 pageUrl.searchParams.delete('pinterestSession');
 try{
@@ -86,13 +94,14 @@ try{
   const library=await api('project-list',{});
   projectEntries=library.entries;
   const preferred=migrated||requested||library.active;
-  let loaded=library.entries.some(p=>p.id===preferred)?(await api('project-read',{id:preferred})).project:null;
+  let loaded=library.entries.some(p=>p.id===preferred)?(await api('project-read',{id:preferred,imageSizes:true})).project:null;
   const unavailable=Boolean(requested&&!loaded);
   if(!loaded){
     if(!library.entries.length)await api('project-ensure',{id:'default',name:teamBuild?'未命名项目':'春游海报',board:structuredClone(seed)});
-    loaded=(await api('project-read',{id:library.active})).project;
+    loaded=(await api('project-read',{id:library.active,imageSizes:true})).project;
   }
   projectMeta=loaded.meta;projectId=projectMeta.id;state=loaded.board;projectAssetTimes=loaded.assetFileTimes||{};
+  rememberImageSizes(loaded.imageSizes);
   if(unavailable)$('boardLoad').dataset.missing='true';
   $('boardLoad').hidden=true;
 }catch(error){
@@ -284,6 +293,25 @@ const camera=state.camera;
 let minComposerScale=.8;
 const composerScale=()=>clamp(camera.z,minComposerScale,1);
 let syncedZoom=null;
+const nearbyImages=new Set();
+function loadBoardImage(image,original=false){
+  const {boardSrc,boardPreview}=image.dataset;
+  if(!boardSrc||image.getAttribute('src')===boardSrc)return;
+  // Card content is at most 216 × 240 CSS px. Promote once and keep the
+  // original through subsequent zooms, including during film development.
+  const full=original||!boardPreview||camera.z>=1.75||240*camera.z*devicePixelRatio>Number(image.dataset.previewEdge);
+  const src=full?boardSrc:boardPreview;
+  if(image.getAttribute('src')===src)return;
+  image.onerror=full?null:()=>loadBoardImage(image,true);
+  image.src=src;
+}
+const imageObserver=typeof IntersectionObserver==='undefined'?null:new IntersectionObserver(entries=>{
+  for(const {target,isIntersecting} of entries){
+    if(!isIntersecting||!target.isConnected){nearbyImages.delete(target);continue;}
+    nearbyImages.add(target);
+    loadBoardImage(target);
+  }
+},{root:viewport,rootMargin:'240px'});
 let elements=new Map(),frames=new Map();
 const dustRestoring=new Set(),nodeUndo=[];
 let laneLayers=new Map();
@@ -1062,6 +1090,7 @@ function syncCamera(){
   const zoomLabel=Math.round(camera.z*100)+'%';
   if($('zoom').textContent!==zoomLabel)$('zoom').textContent=zoomLabel;
   positionPopups();
+  if(syncedZoom!==camera.z)for(const image of nearbyImages)loadBoardImage(image);
   if(syncedZoom!==camera.z&&state.draft){
     if(state.draft.textSource)drawDraftEdges();
     paintPromptMentions();
@@ -1469,13 +1498,19 @@ function cardHtml(l,n){
   const selectedHere=state.selected.some(r=>r.id===n.id)||state.parent===n.id;
   const family=l.parent||l.sources?.length?'output':l.code==='B'?'scene':'';
   const size=asset?.key?.startsWith('sample/')?sampleSize[asset.key.slice(7)]:null;
-  const imageSize=size||(asset?.width>0&&asset?.height>0?[Number(asset.width),Number(asset.height)]:null);
+  const info=asset&&!asset.previewUrl&&boardImageSizes.get(asset.url);
+  const imageSize=size||(info?[info.width,info.height]:asset?.width>0&&asset?.height>0?[Number(asset.width),Number(asset.height)]:null);
   const dimensions=imageSize?' width="'+imageSize[0]+'" height="'+imageSize[1]+'"':'';
+  const deferred=imageObserver&&imageSize&&!asset.previewUrl&&/^\/(uploads|media)\//.test(asset.url);
+  const source=deferred?' data-board-src="'+escape(asset.url)+'" data-version="'+(info?.version||'')+'"'+
+    ' style="aspect-ratio:'+imageSize[0]+'/'+imageSize[1]+'"'+
+    (info?.preview?' data-board-preview="'+escape(asset.url+'?board-preview='+info.version)+'" data-preview-edge="'+info.preview+'"':''):
+    asset?' src="'+escape(asset.previewUrl||asset.url)+'"':'';
   const canRedo=l.kind==='real'&&l.threadId&&n.turnId&&n.status==='completed'&&n.kind==='generatedImage';
   const inlineRetry=canRedo&&n.expansionIssue&&!asset;
   const text=inlineRetry?'<div class="textpic reply-prose"><p>'+escape(n.expansionIssue.issue)+'</p>'+
     '<button type="button" class="progress-guide" data-redo>重试扩图</button></div>':
-    n.pin?pinMedia(n.pin,n.title):n.file?fileCard(n.file):asset?'<img draggable="false" alt="'+escape(n.title)+'"'+dimensions+' src="'+escape(asset.previewUrl||asset.url)+'">':textCard(l,n);
+    n.pin?pinMedia(n.pin,n.title):n.file?fileCard(n.file):asset?'<img draggable="false" alt="'+escape(n.title)+'"'+dimensions+source+'>':textCard(l,n);
   const author=nodeAuthor(l,n);
   const title=n.title+(n.parts?' · 图 '+n.part:'');
   const spec=l.expansions?.[n.turnId];
@@ -1711,6 +1746,8 @@ function orderBoardItems(container,items){
   for(const child of [...container.children]){
     if(keep.has(child))continue;
     observeSizes.unobserve(child);
+    const image=child.querySelector('img[data-board-src]');
+    if(image){imageObserver.unobserve(image);nearbyImages.delete(image);}
     progressBeams.get(child)?.();
     setCardFilmWait(child,false);
     child.querySelector('video,audio')?.pause();
@@ -1730,6 +1767,10 @@ function paintNodeBorder(card,id){
 }
 function reconcileCards(rows){
   const mounted=[],changed=new Set();
+  // Start a few visible originals before the first observer callback. Cap
+  // decoded pixels on dense boards and leave all prefetches to the observer.
+  let slots=!firstVisit&&!elements.size?3:0,pixels=12_000_000;
+  const right=slots?(innerWidth-camera.x)/camera.z:0,bottom=slots?(innerHeight-camera.y)/camera.z:0;
   const children=rows.map(([lane,node])=>{
     const html=cardHtml(lane,node),old=nodeElement(node.id);
     let card=old;
@@ -1751,6 +1792,11 @@ function reconcileCards(rows){
         }
       }else{
         card=next;mounted.push(card);
+        // Re-rendering a selected card must not blank the image for a frame.
+        const prior=old?.querySelector('img[data-board-src][src]');
+        const image=prior&&card.querySelector('img[data-board-src]');
+        if(image&&prior.dataset.boardSrc===image.dataset.boardSrc&&prior.dataset.version===image.dataset.version)
+          loadBoardImage(image,prior.getAttribute('src')===prior.dataset.boardSrc);
         if(card.matches('.pending-card'))card.style.setProperty('--ripple-delay',-(performance.now()%2353)+'ms');
       }
       boardMarkup.set(card,html);
@@ -1760,6 +1806,13 @@ function reconcileCards(rows){
     const activity=latestTurnActivity.get(lane);
     if(setCardFilmWait(card,pendingFilm(lane,node),activity?.id===node.turnId?activity:null))changed.add(node.id);
     const {x,y}=position(node.id);
+    if(slots&&x<right&&y<bottom&&x+WIDTH>-camera.x/camera.z&&y+280>-camera.y/camera.z){
+      const image=card.querySelector('img[data-board-src]');
+      if(image){
+        const size=Number(image.getAttribute('width'))*Number(image.getAttribute('height'));
+        if(size<=pixels){slots--;pixels-=size;loadBoardImage(image,true);}
+      }
+    }
     if(card.style.left!==x+'px'||card.style.top!==y+'px'){
       card.style.left=x+'px';card.style.top=y+'px';changed.add(node.id);
     }
@@ -1769,6 +1822,8 @@ function reconcileCards(rows){
   const structureChanged=children.length!==previousIds.length||children.some((el,i)=>el.dataset.node!==previousIds[i]);
   const domChanged=orderBoardItems($('nodes'),children);
   for(const child of mounted){
+    const image=child.querySelector('img[data-board-src]');
+    if(image)imageObserver.observe(image);
     const audioCard=child.querySelector('.audio-card');
     if(audioCard)mountAudioCard(audioCard,notice);
     const video=child.querySelector('.video-stage video');
@@ -3332,6 +3387,8 @@ function animatePlacement(lane){
   playPlacementWave(()=>frames.get(lane.id));
 }
 async function animateResult(id){
+  const result=nodeElement(id)?.querySelector('.pic > img[data-board-src]');
+  if(result)loadBoardImage(result,true);
   if(findNode(id)?.node.kind==='generatedImage'){
     void playFilmDevelop(()=>nodeElement(id)?.querySelector('.pic > img'));
     return;
@@ -4231,8 +4288,9 @@ async function refreshLane(l,includeTitle=true){
   const stale=()=>latestHistoryRead.get(l)!==request||redoRevision.get(l)!==revision||
     l.threadId!==thread||(mounted&&!state.lanes.includes(l));
   const previousTitle=l.title;
-  const data=await api('history',{id:l.threadId,includeTitle,includeQueue:Boolean(l.queued?.length)});
+  const data=await api('history',{id:l.threadId,includeTitle,includeQueue:Boolean(l.queued?.length),imageSizes:true});
   if(stale()||l.generation!==job)return;
+  rememberImageSizes(data.imageSizes);
   // Historical imports are read before their lane mounts. Only watch work
   // that ran on the open board, including a queued turn resolved in one poll.
   let watch;
@@ -5560,7 +5618,10 @@ async function postImage(endpoint,file){
   return res;
 }
 async function uploadFile(file){
-  return (await postImage(file.size>40*1024*1024?'upload-original':'upload',file)).json();
+  if(file.size>40*1024*1024)return (await postImage('upload-original',file)).json();
+  const data=await (await postImage('upload?board=1',file)).json();
+  rememberImageSizes(data.imageSizes);
+  return data.asset||data;
 }
 async function addImageFiles(files,point){
   if(!files.length)return;
