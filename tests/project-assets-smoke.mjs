@@ -88,6 +88,37 @@ try{
   assert.deepEqual(compact.project.items[1].resource,raw);
   assert.deepEqual(await read(other),before);
   assert.deepEqual(await cards.evaluateAll(els=>els.map(e=>e.title)),['旧工程 · 设计演示','旧工程 · 星空原图','本机画布 · 本地图片']);
+  const viewer=page.locator('dialog.image-viewer'),photo=viewer.locator('img');
+  const view=()=>page.locator('#world').evaluate(el=>getComputedStyle(el).transform);
+  const settlePreview=()=>photo.evaluate(async img=>{
+    await img.decode();
+    await Promise.all(img.getAnimations().map(a=>a.finished));
+  });
+  // Grid and list assets should open from the cropped thumbnail into the same
+  // original-image viewer as Space, without changing the results behind it.
+  async function checkAssetViewer(card,url){
+    const thumb=card.locator(':scope > img');
+    await thumb.evaluate(img=>img.decode());
+    const scroll=()=>page.locator('#assetResults').evaluate(el=>el.scrollTop);
+    const top=await scroll();
+    await card.click();
+    await viewer.waitFor();
+    await settlePreview();
+    assert.equal(await photo.getAttribute('src'),url);
+    assert.equal(await photo.evaluate(el=>getComputedStyle(el).clipPath),'none');
+    assert.equal(await viewer.innerText(),'');
+    assert.equal(await thumb.evaluate(el=>el.style.visibility),'hidden');
+    assert.equal(await page.locator('#modal').isVisible(),false);
+    const width=(await photo.boundingBox()).width;
+    await page.mouse.wheel(0,-100);
+    await page.waitForFunction(w=>document.querySelector('.image-viewer img').getBoundingClientRect().width>w,width);
+    await page.keyboard.press('Escape');
+    await viewer.waitFor({state:'detached'});
+    assert.equal(await scroll(),top);
+    assert.ok(await thumb.isVisible());
+    assert.ok(await card.evaluate(el=>document.activeElement===el));
+  }
+  await checkAssetViewer(cards.first(),'/assets/poster.jpg');
   await page.locator('#assetLayoutButton').click();
   await page.locator('#assetLayoutMenu [data-layout=list]').click();
   await page.locator('#assetCategoryButton').click();
@@ -95,7 +126,9 @@ try{
   assert.equal(await cards.count(),2);
   await page.locator('#assetSearch').fill('旧照片');
   assert.equal(await cards.count(),1);
-  await cards.first().click();
+  await checkAssetViewer(cards.first(),raw.url);
+  assert.equal(await page.locator('#assetSearch').inputValue(),'旧照片');
+  await cards.first().click({button:'right'});
   assert.equal(await page.locator('.details-img').getAttribute('src'),raw.previewUrl);
   const [download]=await Promise.all([page.waitForEvent('download'),page.locator('#dialogBody [download]').click()]);
   assert.equal(hash(await readFile(await download.path())),hash(bytes));
@@ -118,7 +151,110 @@ try{
   assert.deepEqual((await read(other)).board,foreign);
   await close();
   const dropped=page.locator('#nodes .card').last();
-  await dropped.click();await page.keyboard.press('Backspace');
+  await dropped.click();
+  const originalView=await view();
+  await page.keyboard.press('Space');
+  await viewer.waitFor();
+  await settlePreview();
+  assert.equal(await viewer.innerText(),'');
+  assert.equal(await viewer.locator('button,header,footer').count(),0);
+  assert.equal(await viewer.locator('.viewer-depth').evaluate(el=>getComputedStyle(el).backdropFilter),'blur(22px)');
+  assert.equal(await photo.evaluate(el=>getComputedStyle(el).filter),'none');
+  const thumb=dropped.locator('.pic > img');
+  assert.equal(await thumb.evaluate(el=>el.style.visibility),'hidden');
+  assert.equal(await photo.getAttribute('src'),raw.url);
+  assert.deepEqual(await photo.evaluate(img=>[img.naturalWidth,img.naturalHeight]),[4096,2304]);
+  const cornerRadius=()=>photo.evaluate(img=>{
+    const style=getComputedStyle(img);
+    return parseFloat(style.borderRadius)*new DOMMatrixReadOnly(style.transform).a;
+  });
+  assert.equal(await cornerRadius(),20);
+  const fit=await photo.boundingBox();
+  assert.deepEqual(fit,{x:0,y:45,width:1440,height:810});
+  await page.mouse.move(1000,400);
+  // A notch should cross intermediate scales without overshooting the original zoom target.
+  const widths=await photo.evaluate(async img=>{
+    const samples=[],target=img.clientWidth*Math.exp(.28);
+    img.dispatchEvent(new WheelEvent('wheel',{deltaY:-140,clientX:1000,clientY:400,bubbles:true,cancelable:true}));
+    for(let i=0;i<120;i++){
+      const width=img.getBoundingClientRect().width;
+      samples.push(width);
+      if(width>=target-.01)break;
+      await new Promise(requestAnimationFrame);
+    }
+    return samples;
+  });
+  assert.equal(widths[0],fit.width);
+  assert.ok(new Set(widths).size>4);
+  assert.ok(widths.every((width,i)=>!i||width>=widths[i-1]));
+  assert.ok(Math.abs(widths.at(-1)-fit.width*Math.exp(.28))<.01);
+  const enlarged=await photo.boundingBox();
+  assert.ok(Math.abs(await cornerRadius()-20)<.01);
+  assert.ok(Math.abs((1000-enlarged.x)/enlarged.width-1000/fit.width)<.001);
+  await page.mouse.down();
+  await page.mouse.move(950,400,{steps:4});
+  await page.mouse.up();
+  assert.ok(Math.abs((await photo.boundingBox()).x-enlarged.x+50)<1);
+  await page.mouse.wheel(0,140);
+  await page.waitForFunction(()=>document.querySelector('.image-viewer img').getBoundingClientRect().width<=1440);
+  assert.deepEqual(await photo.boundingBox(),fit);
+  // Below the fitted size the corner-to-image ratio stays constant.
+  await page.mouse.wheel(0,140);
+  await page.waitForFunction(w=>document.querySelector('.image-viewer img').getBoundingClientRect().width<=w+.01,fit.width*Math.exp(-.28));
+  assert.ok(Math.abs(await cornerRadius()-20*Math.exp(-.28))<.01);
+  await page.keyboard.press('Escape');
+  await viewer.waitFor({state:'detached'});
+  assert.equal(await thumb.evaluate(el=>el.style.visibility),'');
+  assert.equal(await view(),originalView);
+  assert.ok(await dropped.evaluate(el=>el.classList.contains('selected')));
+  await dropped.press('Space');
+  await viewer.waitFor();
+  await settlePreview();
+  assert.deepEqual(await photo.boundingBox(),fit);
+  // Reverse a burst without waiting for it to settle, then close in motion.
+  const reversed=await photo.evaluate(async img=>{
+    const wheel=deltaY=>img.dispatchEvent(new WheelEvent('wheel',{deltaY,bubbles:true,cancelable:true}));
+    const frame=()=>new Promise(requestAnimationFrame);
+    const width=()=>img.getBoundingClientRect().width;
+    wheel(-120);wheel(-120);
+    await frame();await frame();
+    const before=width();
+    wheel(120);
+    await frame();await frame();
+    return width()<before;
+  });
+  assert.ok(reversed);
+  await page.keyboard.press('Escape');
+  await viewer.waitFor({state:'detached'});
+  // Escape during entry reverses the current animation and restores the thumbnail.
+  await dropped.press('Space');
+  await photo.evaluate(async img=>{
+    await img.decode();
+    for(const a of img.parentElement.getAnimations({subtree:true})){
+      a.pause();
+      a.currentTime=100;
+    }
+  });
+  const partial=await photo.boundingBox();
+  assert.ok(partial.width>200&&partial.width<fit.width);
+  await page.keyboard.press('Escape');
+  await viewer.waitFor({state:'detached'});
+  assert.ok(await thumb.isVisible());
+  await page.emulateMedia({reducedMotion:'reduce'});
+  await dropped.press('Space');
+  await photo.evaluate(img=>img.decode());
+  assert.equal(await viewer.evaluate(el=>el.getAnimations({subtree:true}).length),0);
+  await viewer.dispatchEvent('wheel',{deltaY:-140});
+  assert.ok(Math.abs((await photo.boundingBox()).width-enlarged.width)<.01);
+  await page.keyboard.press('Escape');
+  await viewer.waitFor({state:'detached'});
+  await page.emulateMedia({reducedMotion:'no-preference'});
+  await dropped.locator('[data-detail]').click();
+  await page.locator('#modal.image-preview-detail').waitFor();
+  await page.keyboard.press('Escape');
+  await page.locator('#viewport').focus();
+  console.log('PASS Space original image, wheel zoom, drag, Escape, reset and separate details');
+  await page.keyboard.press('Backspace');
   await page.waitForFunction(()=>document.querySelectorAll('#nodes .card').length===1);
   await page.keyboard.press('Meta+z');
   await page.waitForFunction(()=>document.querySelectorAll('#nodes .card').length===2&&

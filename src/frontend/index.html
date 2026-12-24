@@ -73,14 +73,45 @@
     <input type="file" id="imageFiles" multiple hidden><button id="add">＋ 添加对话</button></div>
 </header>
 <dialog id="config" aria-labelledby="configTitle">
-  <div class="line"><h2 id="configTitle">设置</h2><button id="cross" aria-label="关闭设置"></button></div>
+  <div class="line"><h2 id="configTitle">设置</h2><button id="cross" aria-label="关闭设置"><img src="assets/settings/close.svg" alt=""></button></div>
   <section>
-    <div class="intro"><i class="sun"></i><div><h3>GPT Image 2.6 Sunburst</h3><p>使用自己的 OpenAI API 密钥生成 4K 图片</p></div></div>
-    <div class="row"><b>OpenAI API Key</b><a id="getKey" href="https://platform.openai.com/api-keys" target="_blank" rel="noreferrer">获取密钥 ↗</a></div>
-    <div id="keybox"><input id="fill" type="password" placeholder="sk-…" aria-label="OpenAI API Key" autocomplete="off" spellcheck="false" autocapitalize="off" maxlength="600"><button id="eye" aria-label="显示密钥"></button></div>
+    <div class="intro">
+      <span class="sun"><img src="assets/settings/sunburst.png" alt=""></span>
+      <div><h3>GPT Image 2.6 Sunburst</h3><p>使用 OpenAI API 密钥生成 4K 图片</p></div>
+    </div>
+    <a id="getKey" href="https://platform.openai.com/api-keys" target="_blank" rel="noreferrer">获取密钥<img src="assets/settings/key.svg" alt=""></a>
+    <div id="keybox">
+      <input id="fill" type="password" placeholder="sk-..." aria-label="OpenAI API Key" aria-describedby="note" autocomplete="off" spellcheck="false" autocapitalize="off" maxlength="600">
+      <button id="eye" aria-label="显示密钥"><img src="assets/settings/eye.svg" alt=""></button>
+    </div>
     <div id="note" role="status"></div>
-    <p id="cost">Codex 仍会处理对话。API 生图由 OpenAI 单独计费。</p>
-    <div class="actions"><button id="remove">移除密钥</button><button id="cancel">取消</button><button id="confirm">验证并保存</button></div>
+    <div class="actions">
+      <button id="confirm" type="button" aria-label="Connect" aria-pressed="false" disabled>
+        <span class="plug" aria-hidden="true">
+          <img src="assets/settings/connected.svg" alt="">
+          <svg viewBox="0 0 120 64" width="120" height="64" fill="none">
+            <path class="lead"/><path class="lead"/>
+            <g class="socket">
+              <rect x="22" y="-5" width="8" height="10" rx="3" fill="#9a9a9a"/>
+              <path fill="white" d="M1-12H13Q24-12 24-1V1Q24 12 13 12H1Q-1 12-1 10V-10Q-1-12 1-12"/>
+              <rect x="2" y="-12" width="3" height="24" rx="1" fill="#0002"/>
+              <circle cx="13" r="2.5"/>
+            </g>
+            <g class="jack">
+              <rect class="pins" x="-3" y="-7" width="16" height="14" rx="2.8" fill="#9a9a9a"/>
+              <path class="notches" d="M5-3h3m-3 6h3" stroke="#292929" stroke-width="2" stroke-linecap="round"/>
+              <rect x="-30" y="-5" width="8" height="10" rx="3" fill="#9a9a9a"/>
+              <path fill="white" d="M-2-12H-13Q-24-12-24-1V1Q-24 12-13 12H-2Q0 12 0 10V-10Q0-12-2-12"/>
+              <rect x="-6" y="-12" width="3" height="24" rx="1" fill="#0002"/>
+            </g>
+            <g class="flash" stroke="#32dd82" stroke-width="2.3" stroke-linecap="round">
+              <path d="M0-17v-6M0 17v6"/><path transform="rotate(32)" d="M0-17v-6M0 17v6"/><path transform="rotate(-32)" d="M0-17v-6M0 17v6"/>
+            </g>
+          </svg>
+        </span>
+        <span class="plug-label" aria-hidden="true"><span>Connect</span><span>Connected</span></span>
+      </button>
+    </div>
   </section>
 </dialog>
 <aside id="coachPanel" aria-label="蕉你做事" inert></aside>

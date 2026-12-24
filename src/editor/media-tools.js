@@ -406,6 +406,154 @@ function mediaDialog(title,style=''){
   return dialog;
 }
 
+// Space opens a temporary view. Its transform never updates the board camera.
+export function previewImage(url,title,notice,thumb){
+  const dialog=document.createElement('dialog'),image=new Image(),depth=document.createElement('div');
+  depth.className='viewer-depth';
+  dialog.style.opacity='0';
+  dialog.className='image-viewer';
+  dialog.setAttribute('aria-label',(title||'图片预览')+'，滚轮缩放，Esc 退出');
+  image.alt='';
+  image.draggable=false;
+  image.referrerPolicy='no-referrer';
+  let scale=1,x=0,y=0,drag=null,ready=false,closing=false;
+  const visibility=thumb?.style.visibility;
+  // Board images fit inside their cards. Library thumbnails crop the original
+  // around its center, so transition the crop along with the image bounds.
+  function thumbnailFrame(){
+    const box=thumb?.getBoundingClientRect();
+    const w=dialog.clientWidth,h=dialog.clientHeight;
+    if(!box?.width||!box.height||box.right<=0||box.bottom<=0||box.left>=w||box.top>=h)return {opacity:0};
+    const style=getComputedStyle(thumb);
+    const cover=style.objectFit==='cover';
+    const ratio=(cover?Math.max:Math.min)(box.width/image.clientWidth,box.height/image.clientHeight);
+    const dx=box.left+box.width/2-w/2,dy=box.top+box.height/2-h/2;
+    const radius=parseFloat(style.borderTopLeftRadius)*box.width/thumb.offsetWidth/ratio;
+    const frame={transform:'translate('+dx+'px,'+dy+'px) scale('+ratio+')',borderRadius:radius+'px'};
+    if(cover){
+      const insetX=Math.max(0,(image.clientWidth-box.width/ratio)/2);
+      const insetY=Math.max(0,(image.clientHeight-box.height/ratio)/2);
+      frame.clipPath='inset('+insetY+'px '+insetX+'px round '+radius+'px)';
+    }
+    return frame;
+  }
+  function reveal(){
+    if(closing||!dialog.open)return;
+    ready=true;
+    paint();
+    const start=thumbnailFrame();
+    if(thumb)thumb.style.visibility='hidden';
+    dialog.style.opacity='1';
+    if(filmReducedMotion.matches)return;
+    const timing={duration:380,easing:'cubic-bezier(.22,.72,.18,1)'};
+    // The implicit end frame follows the live zoom even during the reveal.
+    image.animate([start,start.clipPath?{clipPath:'inset(0px)'}:{}],timing);
+    depth.animate([{opacity:0},{opacity:1}],timing);
+  }
+  function cleanup(){
+    closing=true;
+    stopZoom();
+    dialog.onclose=null;
+    resize.disconnect();
+    if(thumb&&ready)thumb.style.visibility=visibility;
+    dialog.close();
+    image.removeAttribute('src');
+    dialog.remove();
+  }
+  dialog.onclose=cleanup;
+  dialog.oncancel=e=>{
+    e.preventDefault();
+    if(closing)return;
+    closing=true;
+    stopZoom();
+    if(!ready||filmReducedMotion.matches){cleanup();return}
+    // Start at the current frame, including any in-flight opening, zoom or pan.
+    const style=getComputedStyle(image);
+    const from={transform:style.transform,borderRadius:style.borderRadius,opacity:style.opacity};
+    const dim=getComputedStyle(depth).opacity;
+    const end=thumbnailFrame();
+    if(end.clipPath)from.clipPath=style.clipPath==='none'?'inset(0px)':style.clipPath;
+    for(const motion of dialog.getAnimations({subtree:true}))motion.cancel();
+    const timing={duration:280,easing:'cubic-bezier(.32,0,.22,1)',fill:'forwards'};
+    const shrink=image.animate([from,{...from,opacity:1,...end}],timing);
+    const clear=depth.animate([{opacity:dim},{opacity:0}],timing);
+    Promise.allSettled([shrink.finished,clear.finished]).then(cleanup);
+  };
+  const limit=(value,bound)=>Math.max(-bound,Math.min(bound,value));
+  function paint(){
+    // Keep small images centered and prevent dragging an enlarged image offscreen.
+    const dx=Math.max(0,(image.clientWidth*scale-dialog.clientWidth)/2);
+    const dy=Math.max(0,(image.clientHeight*scale-dialog.clientHeight)/2);
+    x=limit(x,dx);y=limit(y,dy);
+    image.style.transform='translate('+x+'px,'+y+'px) scale('+scale+')';
+    dialog.classList.toggle('pannable',dx>0||dy>0);
+  }
+  let zoomFrame=0,target=1,velocity=0,lastTick=0,px=0,py=0;
+  function stopZoom(){
+    cancelAnimationFrame(zoomFrame);
+    zoomFrame=velocity=0;
+    target=scale;
+  }
+  function tickZoom(now){
+    // Critically damped spring in log scale: equal wheel steps feel alike at any zoom.
+    const dt=Math.min(40,Math.max(0,now-lastTick)),rate=.042;
+    lastTick=now;
+    const gap=Math.log(scale/target),slope=velocity+rate*gap,decay=Math.exp(-rate*dt);
+    const rest=(gap+slope*dt)*decay;
+    velocity=(velocity-rate*slope*dt)*decay;
+    const done=filmReducedMotion.matches||Math.abs(rest)<.0001;
+    const next=done?target:target*Math.exp(rest);
+    // Apply each step around the pointer, including the final eased frames.
+    x=px+(x-px)*next/scale;y=py+(y-py)*next/scale;
+    scale=next;
+    paint();
+    image.style.setProperty('--viewer-scale',scale);
+    if(done)stopZoom();
+    else zoomFrame=requestAnimationFrame(tickZoom);
+  }
+  dialog.addEventListener('wheel',e=>{
+    e.preventDefault();
+    if(closing||!ready||!e.deltaY)return;
+    const unit=e.deltaMode===1?16:e.deltaMode===2?dialog.clientHeight:1;
+    const delta=limit(e.deltaY*unit,160);
+    const max=Math.max(16,2*image.naturalWidth/image.clientWidth);
+    // Accumulate notches, but discard pending motion when the direction reverses.
+    if(delta*(target-scale)>0)stopZoom();
+    target=Math.max(.1,Math.min(max,target*Math.exp(-delta*(e.ctrlKey ? .006 : .002))));
+    px=e.clientX-dialog.clientWidth/2;py=e.clientY-dialog.clientHeight/2;
+    if(!zoomFrame&&target!==scale){
+      lastTick=performance.now();
+      if(filmReducedMotion.matches)tickZoom(lastTick);
+      else zoomFrame=requestAnimationFrame(tickZoom);
+    }
+  },{passive:false});
+  dialog.onpointerdown=e=>{
+    if(closing||e.button!==0||!dialog.classList.contains('pannable')||drag)return;
+    stopZoom();
+    dialog.setPointerCapture(e.pointerId);
+    drag={id:e.pointerId,x:e.clientX,y:e.clientY};
+  };
+  dialog.onpointermove=e=>{
+    if(closing||drag?.id!==e.pointerId)return;
+    x+=e.clientX-drag.x;y+=e.clientY-drag.y;
+    drag.x=e.clientX;drag.y=e.clientY;
+    paint();
+  };
+  dialog.onlostpointercapture=()=>{drag=null};
+  const resize=new ResizeObserver(paint);
+  dialog.append(depth,image);
+  document.body.append(dialog);
+  dialog.showModal();
+  resize.observe(image);
+  resize.observe(dialog);
+  image.src=url;
+  image.decode().then(reveal,()=>{
+    if(closing)return;
+    cleanup();
+    notice('无法加载原图');
+  });
+}
+
 export function compareImages(images,mountChoice){
   const dialog=mediaDialog('图片比对');
   dialog.classList.add('compare-dialog');

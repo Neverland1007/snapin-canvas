@@ -5,7 +5,7 @@ import {mountCoach} from '../coach/coach-panel.js';
 import {coachPortrait, mountProgressBeam, mountTaskAvatar, mountVoiceInput} from '../../assets/bot-avatar.js';
 import {renderReply,replyAssetResolver,replySvgAssetResolver} from '../../assets/reply-markdown.js';
 import {openImageEditor} from '../editor/image-editor.js';
-import {audioCardMarkup,mountAudioCard,setVideoCardPoster,captureCardDust,compareImages,editVideo,previewVideo,playPlacementWave,mountFilmTray,playFilmDevelop} from '../editor/media-tools.js';
+import {audioCardMarkup,mountAudioCard,setVideoCardPoster,captureCardDust,compareImages,previewImage,editVideo,previewVideo,playPlacementWave,mountFilmTray,playFilmDevelop} from '../editor/media-tools.js';
 import {alignPickerRows,attachSkillPicker,mentionsSkill} from '../components/skill-picker.js';
 import {bindPromptCategoryDrag,mountPromptLibrary,renderPromptCategoryChips} from './prompt-library.js';
 import {promptCategoryOf} from '../components/prompt-data.mjs';
@@ -2516,7 +2516,7 @@ function mountChoice(select){
   return (visible=true)=>visible?refresh():updateChoice(button,null);
 }
 const refreshEngineChoice=mountChoice($('engine'));
-const imageProvider=mountSunburst({api,context:composerContext,changed:renderPanel,bindChoice,notice,storageScope,closePicker,openPicker});
+const imageProvider=mountSunburst({api,attachMenuMotion,context:composerContext,changed:renderPanel,bindChoice,notice,storageScope,closePicker,openPicker});
 bindChoice($('effortModel'),()=>$('textModel'),{preferAbove:true});
 bindChoice($('guideChoice'),()=>$('guideMode'),{preferAbove:true});
 $('guideMode').onchange=()=>{
@@ -3859,6 +3859,20 @@ function readCanvasText(code,text){
   frame=requestAnimationFrame(paint);
   dialog.addEventListener('close',()=>{observer.disconnect();cancelAnimationFrame(frame);},{once:true});
 }
+function previewNode(id){
+  const node=findNode(id)?.node;
+  if(!node)return;
+  // Follow the displayed asset, but always load the original rather than the card thumbnail.
+  let url;
+  if(node.pin){
+    const pin=normalizePin(node.pin);
+    if(pin?.type==='image')url=pin.url||pin.poster;
+  }else if(node.file){
+    if(filePreviewKind(node.file.ext)==='image')url=filePreviewURL(node.file);
+  }else url=(node.assets[node.activeAsset||0]||node.assets[0])?.url;
+  if(url)previewImage(url,node.title,notice,nodeElement(id)?.querySelector('.pic > img,.pin-media img'));
+  else detail(id);
+}
 function detail(id){
   const hit=findNode(id);if(!hit)return;
   const {node:n,lane:l}=hit,code=targetCode(id);
@@ -5018,7 +5032,7 @@ function aimCardMagnet(event,point){
 }
 reducedWireMotion.addEventListener('change',resetCardMagnets);
 function attachMenuMotion({menu,trigger,rowSelector,anchor=trigger,chevron,surface=menu,modal=false,radius='16px',opensUp,onFinish,scrollPane,stretchSurface=false,
-  rowViewport,rowTiming=menuRowMotion,hideAtOrigin,clipContents}){
+  rowViewport,rowTiming=menuRowMotion,hideAtOrigin,clipContents,animateModalClose=false}){
   const width=axis(0,320,26),height=axis(0,...menuHeightSpring),arrow=axis(0,380,24);
   const reduced=matchMedia('(prefers-reduced-motion: reduce)');
   const springs=chevron?[width,height,arrow]:[width,height];
@@ -5090,6 +5104,8 @@ function attachMenuMotion({menu,trigger,rowSelector,anchor=trigger,chevron,surfa
   function tick(now){
     const dt=last?Math.min((now-last)/1000,1/30):1/60;last=now;
     for(const s of springs)advance(s,dt);
+    // Release the modal when the clip closes, before the spring rebounds.
+    if(animateModalClose&&!open&&height.value<=0){finish();return;}
     for(const row of rows){
       row.delay=Math.max(0,row.delay-dt);
       if(!row.delay)advance(row,dt);
@@ -5143,7 +5159,7 @@ function attachMenuMotion({menu,trigger,rowSelector,anchor=trigger,chevron,surfa
         trigger?.setAttribute('aria-expanded',String(open));
       }
       for(const s of springs)s.target=Number(open);
-      if(modal&&!open){finish();return;}
+      if(modal&&!open&&!animateModalClose){finish();return;}
       if(open)knownRows=new WeakSet();
       animateRows(open);run();
     },
@@ -5954,7 +5970,15 @@ function assetCard(item,project,projectKey){
     }else foot.textContent='Prompt';
     button.append(foot);
   }
-  button.onclick=()=>previewAsset(button.assetItem,project);
+  button.onclick=()=>{
+    const current=button.assetItem,thumb=button.querySelector(':scope > img');
+    if(thumb&&button.classList.contains('asset-image')){
+      const source=normalizePin(current.resource);
+      const url=source?(source.url||source.poster):fileImage?filePreviewURL(current):current.url;
+      if(url){previewImage(url,current.name,notice,thumb);return}
+    }
+    showAssetDetails(current,project);
+  };
   return button;
 }
 const promptAssetMenu=$('promptAssetMenu');
@@ -5964,8 +5988,14 @@ function closePromptAssetMenu(restoreFocus=false){
   promptAssetTarget=null;promptAssetMenu.hidden=true;
 }
 assetResults.addEventListener('contextmenu',event=>{
-  const card=event.target.closest('.asset-prompt');
   closePromptAssetMenu();
+  const image=event.target.closest('.asset-card.asset-image');
+  if(image){
+    event.preventDefault();
+    showAssetDetails(image.assetItem,image.assetProject);
+    return;
+  }
+  const card=event.target.closest('.asset-prompt');
   if(!card)return;
   event.preventDefault();
   closeAssetOptions();closeCanvasMenus();
@@ -5997,7 +6027,7 @@ promptAssetMenu.querySelector('button').onclick=async()=>{
     notice('已从资产库删除 Prompt');
   }catch(error){notice('删除 Prompt 失败：'+error.message);}
 };
-function previewAsset(item,project){
+function showAssetDetails(item,project){
   if(item.resource?.source&&normalizePin(item.resource)){showPin(item.resource,'Pinterest');return;}
   if(item.type==='file'){
     showFileDetail(item,item.name,'<small>'+escape(project)+'</small><p>'+escape(assetDescription(item))+'</p>');
@@ -6942,7 +6972,7 @@ document.addEventListener('keydown',e=>{
     const focusId=e.target.closest('.card')?.dataset.node;
     const id=focusId||(!state.draft&&state.selected.length===1?state.selected[0].id:null);
     if(!e.shiftKey&&!gesture&&!pendingMenu&&id&&nodeElement(id)?.querySelector('.pic > :is(.textpic:not(.artifact-card), img:not(.doc-cover),.clarification-panel,.pin-media)')){
-      if(!e.repeat)detail(id);
+      if(!e.repeat)previewNode(id);
       return;
     }
     if(!space){viewport.focus({preventScroll:true});space=true;setHand(hand);}
