@@ -20,12 +20,41 @@ export function largeExpansionService({base,uploads,referenceFiles}){
     return pending.get(key);
   }
   const temp=()=>path.join(uploads,randomUUID()+'.png');
-  async function store(file,ext='png'){
+  async function digest(file){
     const hash=createHash('sha256');
     for await(const chunk of createReadStream(file))hash.update(chunk);
-    const name=hash.digest('hex')+'.'+ext;
+    return hash.digest('hex');
+  }
+  async function store(file,ext='png'){
+    const name=await digest(file)+'.'+ext;
     await fs.rename(file,path.join(uploads,name));
     return {url:'/uploads/'+name,key:'upload/'+name};
+  }
+  // A tab can disappear after the worker finishes but before the project saves.
+  // Reuse only verified outputs. Bump finish-v1 when alignment changes.
+  const cacheDir=path.join(uploads,'.expansion-cache');
+  async function compositeIndex(files,geometry){
+    const hashes=await Promise.all(files.map(digest));
+    const key=createHash('sha256').update(JSON.stringify(['finish-v1',geometry,hashes])).digest('hex');
+    return path.join(cacheDir,key+'.json');
+  }
+  async function readComposite(index,width,height){
+    try{
+      const {image,preview}=JSON.parse(await fs.readFile(index,'utf8'));
+      for(const name of new Set([image,preview])){
+        if(typeof name!=='string'||!/^[a-f0-9]{64}\.png$/.test(name)||
+            await digest(path.join(uploads,name))!==name.slice(0,64))return null;
+      }
+      return {key:'upload/'+image,url:'/uploads/'+image,width,height,previewUrl:'/uploads/'+preview};
+    }catch{return null;}
+  }
+  async function rememberComposite(index,asset,preview){
+    const tmp=index+'.'+randomUUID();
+    await fs.mkdir(cacheDir,{recursive:true});
+    try{
+      await fs.writeFile(tmp,JSON.stringify({image:path.basename(asset.url),preview:path.basename(preview.url)}));
+      await fs.rename(tmp,index);
+    }finally{await fs.rm(tmp,{force:true});}
   }
   async function worker(...args){
     try{return (await run('python3',['-B',path.join(base,'scripts','large-expansion.py'),...args],{timeout:args[0]==='finish'?900000:240000})).stdout;}
@@ -85,12 +114,16 @@ export function largeExpansionService({base,uploads,referenceFiles}){
       const geometry=JSON.stringify({width,height,x,y,sourceWidth,sourceHeight,originalWidth,originalHeight,replaceMargins,repairSides:repair?.sides});
       return job(JSON.stringify([sourceKey,generatedKey,repair?.guideKey,geometry]),async()=>{
         const [source,raw,...prior]=await referenceFiles([sourceKey,generatedKey,...(repair?.guideKey?[repair.guideKey]:[])]);
+        const index=await compositeIndex([source,raw,...prior],geometry);
+        const cached=await readComposite(index,width,height);
+        if(cached)return cached;
         const file=temp(),thumb=temp();
         await fs.mkdir(uploads,{recursive:true});
         try{
           const info=JSON.parse(await worker('finish',source,file,raw,geometry,thumb,...prior));
           if(info.issue)return {issue:info.issue,...(info.repairGuide?{guide:await store(thumb),sides:info.sides}:{})};
           const asset=await store(file),preview=info.preview?await store(thumb):asset;
+          await rememberComposite(index,asset,preview).catch(error=>console.warn('扩图缓存写入失败',error.message));
           return {...asset,width,height,previewUrl:preview.url};
         }finally{await Promise.all([file,thumb].map(f=>fs.rm(f,{force:true})));}
       });

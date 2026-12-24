@@ -342,7 +342,11 @@ const liveGenerations=new WeakMap(),pendingResultWaves=new Set();
 const boardOpenedAt=Date.now()/1000;
 function awaitingResult(status){return status==='inProgress'||status==='confirming';}
 const latestTurnActivity=new WeakMap();
+const composingTurns=new WeakMap();
+const isComposing=(lane,id)=>Boolean(id&&composingTurns.get(lane)===id);
 const activityCopy={
+  composing:{zh:'正在合成扩图',en:'Compositing...'},
+  expanding:{zh:'正在生图',en:'Generating...'},
   thinking:{zh:'正在思考',en:'Thinking...'},
   analyzing:{zh:'正在分析',en:'Analyzing...'},
   computing:{zh:'正在执行命令',en:'Computing...'},
@@ -351,7 +355,9 @@ const activityCopy={
   finishing:{zh:'正在整理最终回复',en:'Almost...'},
 };
 function taskActivity(lane,turnId){
+  if(isComposing(lane,turnId))return activityCopy.composing;
   const latest=latestTurnActivity.get(lane);
+  if(lane.expansions?.[turnId]&&latest?.id===turnId&&(latest.imageGenerating||latest.activity==='generating'))return activityCopy.expanding;
   if(latest&&latest.id===turnId&&Object.hasOwn(activityCopy,latest.activity))return activityCopy[latest.activity];
   // Older history responses still expose image generation as a pending card.
   const generating=lane.nodes.some(n=>n.turnId===turnId&&n.kind==='generatedImage'&&
@@ -540,6 +546,7 @@ function generationBadge(l){
   const prefix=l.nodes.filter(n=>n.turnId===job.turnId&&n.kind==='inputImage'&&n.assets.length).length;
 
   const labels={confirming:'正在同步状态…',inProgress:'Codex 处理中…',queued:'已发送 · 排队中',completed:'本轮已结束 · 未收到输出',failed:'本轮生成失败',interrupted:'本轮生成已中断'};
+  if(isComposing(l,job.turnId))labels.inProgress=labels.confirming='正在合成扩图…';
   return '<span class="group-count" role="status" title="'+escape(job.error||'')+'">'+(prefix?prefix+' 张参考图 · ':'')+escape(labels[job.status]||'等待生成')+'</span>';
 }
 const groupIcon=name=>'<span class="group-icon" aria-hidden="true"><img src="assets/group-'+name+'.svg" alt=""></span>';
@@ -1465,6 +1472,9 @@ async function controlTurn(card,mode){
   }
 }
 function progressBody(lane,turnId){
+  if(isComposing(lane,turnId))return '<div class="turn-progress"><div class="progress-heading">'+
+    '<div class="progress-toggle" role="status"><i class="step-spinner" aria-hidden="true"></i><b>正在合成扩图</b></div></div>'+
+    '<div class="progress-details"><p>底图已生成，正在本机处理扩图结果。</p></div></div>';
   const latest=latestTurnActivity.get(lane);
   const progress=latest?.id===turnId?latest:null;
   const note=progress?.note||lane.nodes.findLast(n=>n.turnId===turnId&&n.title==='Codex · 进度')?.reply||'';
@@ -1744,6 +1754,7 @@ function setCardFilmWait(card,visible,activity){
   return true;
 }
 function pendingFilm(lane,node){
+  if(isComposing(lane,node.turnId))return false;
   const activity=latestTurnActivity.get(lane);
   return Boolean(node.pending&&!node.settled&&!node.queued&&
     (node.kind==='generatedImage'||activity?.id===node.turnId&&activity?.imageGenerating));
@@ -4266,6 +4277,8 @@ async function applyExpandedResults(lane,data){
     for(const asset of node.assets){
       try{
         if(!results[asset.key]&&!spec.rejected?.[asset.key]){
+          composingTurns.set(lane,node.turnId);
+          if(boardRows.has(lane)&&!gesture)renderBoard(true);
           const value=await finishExpansion(spec,asset.key);
           if(value.issue)(spec.rejected||={})[asset.key]={...value,rawKey:asset.key};
           else{
@@ -4281,7 +4294,7 @@ async function applyExpandedResults(lane,data){
       }catch(error){
         data.warning='扩图合成失败，将在下次同步重试。'+error.message;
         node.reply=data.warning;
-      }
+      }finally{composingTurns.delete(lane);}
     }
     node.assets=composed;
     if(spec.mode==='whole'&&composed.length){
