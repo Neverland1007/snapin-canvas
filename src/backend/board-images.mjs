@@ -30,17 +30,28 @@ function upright(tiff){
 
 // Read only a bounded header. Unknown formats and incomplete headers keep the
 // original browser path. Never flatten an animated image into a static poster.
-function dimensions(b){
-  if(b.length>=24&&b.subarray(0,8).equals(png)){
+async function dimensions(b,handle,fileSize){
+  if(b.length>=33&&b.subarray(0,8).equals(png)){
+    if(b.readUInt32BE(8)!==13||b.toString('ascii',12,16)!=='IHDR')return null;
     const width=b.readUInt32BE(16),height=b.readUInt32BE(20);
-    let still=false;
-    for(let i=8;i+8<=b.length;i+=12+b.readUInt32BE(i)){
-      const tag=b.toString('ascii',i+4,i+8);
-      if(tag==='acTL')return null;
-      if(tag==='eXIf'&&!upright(b.subarray(i+8,i+8+b.readUInt32BE(i))))return null;
-      if(tag==='IDAT'){still=true;break;}
+    // Metadata can exceed the first 16 KiB. Skip chunk bodies by length,
+    // checking for animation and orientation before trusting the first IDAT.
+    let start=0,reads=1;
+    for(let offset=33;offset+12<=fileSize;){
+      if(offset+8>start+b.length){
+        if(++reads>4)return null;
+        start=offset;
+        const {bytesRead}=await handle.read(b,0,b.length,start);
+        if(bytesRead<8)return null;
+        b=b.subarray(0,bytesRead);
+      }
+      const i=offset-start,length=b.readUInt32BE(i),tag=b.toString('ascii',i+4,i+8);
+      offset+=12+length;
+      if(offset>fileSize||tag==='acTL'||tag==='IEND')return null;
+      if(tag==='eXIf'&&(i+8+length>b.length||!upright(b.subarray(i+8,i+8+length))))return null;
+      if(tag==='IDAT')return {width,height,still:true,extendedHeader:reads>1};
     }
-    return still?{width,height,still}:null;
+    return null;
   }
   if(b.length>=10&&['GIF87a','GIF89a'].includes(b.toString('ascii',0,6)))
     return {width:b.readUInt16LE(6),height:b.readUInt16LE(8)};
@@ -77,15 +88,18 @@ export function boardImages({uploadPath,fileFor}){
     try{
       const buf=Buffer.allocUnsafe(16384);
       const {bytesRead}=await handle.read(buf,0,buf.length,0);
-      info=dimensions(buf.subarray(0,bytesRead));
+      info=await dimensions(buf.subarray(0,bytesRead),handle,Number(stat.size));
     }finally{await handle.close();}
     const key=createHash('sha256').update(file+'\0'+version).digest('hex').slice(0,24);
     const entry={version,key};
     if(info?.width&&info.height){
       const {width,height,still}=info;
       entry.size={width,height,version:key};
-      if(still&&process.platform==='darwin'&&Math.max(width,height)>edge&&width*height<=64000000)
+      if(still&&process.platform==='darwin'&&Math.max(width,height)>edge&&width*height<=64000000){
         entry.size.preview=edge;
+        // Previously unrecognized PNGs displayed their original at 100%.
+        if(info.extendedHeader)entry.size.previewZoom=1;
+      }
     }
     headers.delete(file);headers.set(file,entry);
     if(headers.size>4096)headers.delete(headers.keys().next().value);

@@ -31,3 +31,29 @@ test('never substitute still thumbnails for animations, rotated images or incomp
   const missing='/uploads/missing';
   assert.deepEqual(await service.sizes([{assets:[{url:missing},{url:'/uploads/old',previewUrl:'/existing'},{url:'https://example.invalid/x'}]}]),{[missing]:null});
 });
+
+test('large PNG metadata can precede pixels, animation controls or rotated EXIF',async t=>{
+  const root=await mkdtemp(join(tmpdir(),'snapin-png-'));
+  t.after(()=>rm(root,{recursive:true,force:true}));
+  const service=boardImages({uploadPath:name=>join(root,name)});
+  const head=Buffer.from('89504e470d0a1a0a0000000d494844520000040000000200080600000000000000','hex');
+  function chunk(type,body){
+    const data=Buffer.alloc(body.length+12);
+    data.writeUInt32BE(body.length);data.write(type,4);body.copy(data,8);
+    return data;
+  }
+  const metadata=chunk('iTXt',Buffer.alloc(98_000)),pixels=chunk('IDAT',Buffer.alloc(8));
+  const exif=chunk('eXIf',Buffer.from('49492a0008000000010012010300010000000600000000000000','hex'));
+  async function read(name,...chunks){
+    const url='/uploads/'+name;
+    await writeFile(join(root,name),Buffer.concat([head,metadata,...chunks]));
+    return (await service.sizes([{assets:[{url}]}]))[url];
+  }
+  const still=await read('still.png',pixels);
+  if(process.platform==='darwin')assert.equal(still.previewZoom,1);
+  assert.deepEqual([still.width,still.height,still.preview],[1024,512,process.platform==='darwin'?768:undefined]);
+  assert.equal(await read('animated.png',chunk('acTL',Buffer.alloc(8)),pixels),null);
+  assert.equal(await read('rotated.png',exif,pixels),null);
+  assert.equal(await read('truncated.png',pixels.subarray(0,13)),null);
+  assert.equal(await read('limit.png',metadata,metadata,metadata,pixels),null);
+});

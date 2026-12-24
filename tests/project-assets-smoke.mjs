@@ -167,7 +167,34 @@ try{
   await page.evaluate(()=>window.dispatchEvent(new Event('pagehide')));
   await page.waitForFunction(()=>document.querySelector('#storage').textContent==='本机保存');
   assert.equal((await read(id)).board.camera.y,-85);
+  // Keep a write in flight past the camera debounce, then reverse at 12.5%.
+  // Only the settled view should need a second request.
+  const held=Promise.withResolvers(),cameraWrites=[];
+  await page.route('**/api/project-write',async route=>{
+    cameraWrites.push(route.request().postDataJSON().board.camera.z);
+    if(cameraWrites.length===1)await held.promise;
+    await route.continue();
+  });
+  const zoom=direction=>page.evaluate(direction=>{
+    document.querySelector('#viewport').dispatchEvent(new WheelEvent('wheel',{
+      bubbles:true,cancelable:true,ctrlKey:true,clientX:310,clientY:220,deltaY:direction*Math.log(2)/.006}));
+  },direction);
+  try{
+    await Promise.all([page.waitForRequest('**/api/project-write'),zoom(1)]);
+    await zoom(1);
+    await page.waitForTimeout(250);
+    await zoom(1);
+  }finally{held.resolve();}
+  await zoom(-1);
+  await page.waitForFunction(()=>document.querySelector('#zoom').textContent==='25%');
+  await page.waitForTimeout(280);
+  await page.waitForFunction(()=>document.querySelector('#storage').textContent==='本机保存');
+  assert.deepEqual(cameraWrites.map(z=>Math.round(z*100)),[50,25]);
+  const transform=await page.locator('#world').evaluate(el=>el.style.transform);
+  await page.reload();
+  await page.waitForFunction(value=>document.querySelector('#world').style.transform===value,transform);
   const latest=await read(id);
+  assert.equal(Math.round(latest.board.camera.z*100),25);
   await post('write',{id,revision:latest.meta.revision,board:{...latest.board,prompt:'另一个窗口'}});
   await input.fill('保留未保存的本地草稿');
   await page.waitForFunction(()=>document.querySelector('#storage').classList.contains('save-error'));
@@ -197,6 +224,55 @@ try{
   assert.equal(record.board.prompt,'关闭前最后输入');
   assert.equal(record.board.historyMarker.length,1000000);
   await context.close();
+
+  // A new drag may still be in progress when the preceding camera save is due.
+  const panId=crypto.randomUUID(),pan=await browser.newPage({viewport:{width:1440,height:900}});
+  pan.on('pageerror',e=>errors.push(e.message));
+  pan.setDefaultTimeout(6000);
+  await post('write',{id:panId,name:'连续平移',revision:0,board});
+  const now=Date.now();
+  await pan.clock.install({time:now});
+  await pan.goto(base+'/?project='+panId);
+  await pan.locator('#nodes .card').waitFor();
+  await pan.clock.pauseAt(now+60000);
+  const viewport=pan.locator('#viewport'),world=pan.locator('#world'),writes=[];
+  const cameraWrite='**/api/project-write';
+  pan.on('request',r=>{
+    if(r.url()===base+'/api/project-write')writes.push(r.postDataJSON().board.camera);
+  });
+  const startDrag=async()=>{
+    await pan.mouse.move(1120,620);await pan.mouse.down();await pan.mouse.move(1150,640);
+  };
+  await viewport.focus();await pan.keyboard.down('Space');
+  assert.equal(await viewport.evaluate(el=>getComputedStyle(el).cursor),'grab');
+  assert.equal(await world.evaluate(el=>getComputedStyle(el).cursor),'auto');
+  const frame=pan.locator('.group-frame').first(),box=await frame.boundingBox();
+  await pan.mouse.move(box.x+12,box.y+60);
+  assert.equal(await frame.evaluate(el=>el.matches(':hover')&&getComputedStyle(el).cursor),'grab');
+  assert.equal(await pan.locator('#hand').getAttribute('aria-pressed'),'true');
+  for(let i=0;i<4;i++){
+    await startDrag();
+    assert.equal(await viewport.evaluate(el=>getComputedStyle(el,'::after').cursor),'grabbing');
+    await pan.clock.runFor(250);
+    await pan.mouse.up();await pan.clock.runFor(60);
+  }
+  await pan.keyboard.up('Space');
+  assert.equal(await pan.locator('#pointer').getAttribute('aria-pressed'),'true');
+  assert.equal(writes.length,0);
+  await Promise.all([pan.waitForResponse(cameraWrite),pan.clock.runFor(200)]);
+  assert.deepEqual(writes,[{x:120,y:80,z:1}]);
+  await pan.waitForFunction(()=>document.querySelector('#storage').textContent==='本机保存');
+  const settled=await world.evaluate(el=>el.style.transform);
+  await pan.reload();
+  await pan.waitForFunction(value=>document.querySelector('#world').style.transform===value,settled);
+
+  // A page exit must flush a pending drag even with the debounce clock stopped.
+  await viewport.focus();await pan.keyboard.press('h');
+  await startDrag();await pan.mouse.up();
+  await Promise.all([pan.waitForResponse(cameraWrite),pan.evaluate(()=>window.dispatchEvent(new Event('pagehide')))]);
+  assert.deepEqual((await read(panId)).board.camera,{x:150,y:100,z:1});
+  await pan.close();
+  console.log('PASS Space and hand panning, coalesced writes, reload and pagehide');
   assert.deepEqual(errors,[]);
   console.log('PASS in-flight edits, scheduled input and camera flush, reload and conflict guard');
 }finally{

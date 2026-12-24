@@ -41,6 +41,10 @@ header {height:var(--board-header-height);padding:0 38px 0 24px;display:flex;ali
 #storage.save-error {display:block;color:#ffc2b7;font-size:12px}
 #viewport {--canvas-grid-step:22px;position:relative;width:100%;height:100dvh;overflow:hidden;touch-action:none;outline:none;background-color:var(--board);background-image:radial-gradient(circle at center, #454545 0 .75px, transparent 1.2px);background-size:var(--canvas-grid-step) var(--canvas-grid-step);user-select:none;overscroll-behavior:none}
 #viewport.hand,.moving{cursor:grab}
+/* Cards and controls already own their cursors. Keep the temporary hand
+   out of the world tree, except over the background of a group. */
+#viewport.hand:not(.wiring) #world{cursor:auto}
+#viewport.hand:not(.wiring) #groups:hover{cursor:grab}
 /* The viewport already captures the pointer during a pan. Keep its cursor
    above the world without restyling every descendant on press and release. */
 #viewport.grabbing::after{content:"";position:absolute;inset:0;z-index:2147483647;cursor:grabbing}

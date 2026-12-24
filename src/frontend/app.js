@@ -163,7 +163,14 @@ function storageStatus(label,error=false){
 let cameraSaveTimer=0,promptSaveTimer=0;
 function scheduleCameraSave(){
   clearTimeout(cameraSaveTimer);
-  cameraSaveTimer=setTimeout(save,200);
+  // The previous write may still be in flight. A new gesture supersedes this
+  // camera-only save, but pagehide and explicit edits still flush immediately.
+  const timer=cameraSaveTimer=setTimeout(async ()=>{
+    if(saving)await saving;
+    // A second drag can outlast the previous debounce. clearGesture
+    // restarts it on release, even if this timer has already fired.
+    if(cameraSaveTimer===timer&&gesture?.kind!=='pan')save();
+  },200);
 }
 function schedulePromptSave(){
   // Bound the unsaved interval even if the user types without a pause.
@@ -172,7 +179,7 @@ function schedulePromptSave(){
   promptSaveTimer=setTimeout(save,160);
 }
 function flushScheduledSave(){
-  if(cameraSaveTimer||promptSaveTimer)save();
+  if(cameraSaveTimer||promptSaveTimer||(gesture?.kind==='pan'&&gesture.moved))save();
 }
 document.addEventListener('visibilitychange',()=>{if(document.hidden)flushScheduledSave();});
 window.addEventListener('pagehide',flushScheduledSave);
@@ -196,7 +203,13 @@ async function flushSnapshots(){
       if(snapshot===lastSaved)continue;
       storageStatus('保存中…');
       projectMeta=await writeProject(projectMeta,snapshot);lastSaved=snapshot;
-      if(coachPanel)queueMicrotask(()=>coachPanel.savedSnapshot(snapshot));
+      if(coachPanel)queueMicrotask(function notifySaved(){
+        // A previous save can finish mid-pinch. Keep the write immediate, but
+        // let the view settle before parsing the latest committed snapshot.
+        if(snapshot!==lastSaved)return;
+        if(overviewZoomTimer||panActive())setTimeout(notifySaved,160);
+        else coachPanel.savedSnapshot(snapshot);
+      });
     }
     saveError='';
     if(!promptSaveTimer)storageStatus('本机保存');
@@ -313,18 +326,43 @@ function loadBoardImage(image,original=false){
   if(!boardSrc||image.getAttribute('src')===boardSrc)return;
   // Card content is at most 216 × 240 CSS px. Promote once and keep the
   // original through subsequent zooms, including during film development.
-  const full=original||!boardPreview||camera.z>=1.75||240*camera.z*devicePixelRatio>Number(image.dataset.previewEdge);
+  const full=original||!boardPreview||camera.z>=Number(image.dataset.previewZoom||1.75)||
+    240*camera.z*devicePixelRatio>Number(image.dataset.previewEdge);
   const src=full?boardSrc:boardPreview;
   if(image.getAttribute('src')===src)return;
   image.onerror=full?null:()=>loadBoardImage(image,true);
   image.src=src;
 }
+// Warm only already loaded card previews. Leave originals and offscreen
+// resources alone; a zoom, pan or project change can invalidate the queue.
+const decodedPreviews=new WeakSet();
+let previewIdle=0;
+function warmNearbyPreviews(){
+  if(previewIdle||camera.z>.25||overviewZoomTimer||panActive()||document.hidden||!window.requestIdleCallback)return;
+  previewIdle=requestIdleCallback(async ()=>{
+    const seen=new Set();
+    for(const image of nearbyImages){
+      if(camera.z>.25||overviewZoomTimer||panActive()||document.hidden)break;
+      if(decodedPreviews.has(image)||!image.isConnected||!image.complete||!image.naturalWidth||
+        !image.dataset.boardPreview||image.getAttribute('src')!==image.dataset.boardPreview)continue;
+      decodedPreviews.add(image);
+      if(seen.has(image.src))continue;
+      seen.add(image.src);
+      try{await image.decode();}catch{/* Replaced or upgraded while decoding. */}
+    }
+    previewIdle=0;
+  });
+}
+world.addEventListener('load',e=>{
+  if(e.target.dataset.boardPreview)warmNearbyPreviews();
+},true);
 const imageObserver=typeof IntersectionObserver==='undefined'?null:new IntersectionObserver(entries=>{
   for(const {target,isIntersecting} of entries){
     if(!isIntersecting||!target.isConnected){nearbyImages.delete(target);continue;}
     nearbyImages.add(target);
     loadBoardImage(target);
   }
+  warmNearbyPreviews();
 },{root:viewport,rootMargin:'240px'});
 let elements=new Map(),frames=new Map();
 const dustRestoring=new Set(),nodeUndo=[];
@@ -462,11 +500,13 @@ function reconcileFoldedRows(){
     }
   }
 }
-function reconcileBoardRows(l){
+function reconcileBoardRows(l,pendingPositions){
   const rows=projectLane(l);
+  boardRows.set(l,rows);
+  if(!pendingPositions.length)return;
   const liveIds=new Set(rows.map(n=>n.id));
   const prefix=l.id+'~pending~';
-  for(const id of Object.keys(state.positions)){
+  for(const id of pendingPositions){
     if(!id.startsWith(prefix)||liveIds.has(id))continue;
     const key=id.slice(prefix.length);
     const turn=l.generation?.slotKey===key?l.generation.turnId:key;
@@ -480,7 +520,6 @@ function reconcileBoardRows(l){
     if(l.pinned)l.pinned=l.pinned.filter(p=>p!==id);
     delete state.positions[id];
   }
-  boardRows.set(l,rows);
 }
 let collectionForNode=new Map();
 function laneContents(l){
@@ -734,13 +773,21 @@ function setGroupFilter(l,imagesOnly){
   l.origin={x:frame.x+groupPad.x,y:frame.y+groupPad.top};
   l.grid=true;l.pinned=[];l.imagesOnly=imagesOnly;
 }
+// CSS serializes fractional coordinates with reduced precision. Comparing
+// those strings on every refresh dirties stationary cards and their wires.
+const paintedPositions=new WeakMap();
+function paintCardPosition(card,x,y){
+  const last=paintedPositions.get(card);
+  if(last?.x===x&&last?.y===y)return false;
+  if(last?.x!==x)card.style.left=x+'px';
+  if(last?.y!==y)card.style.top=y+'px';
+  paintedPositions.set(card,{x,y});
+  return true;
+}
 function placeNode(id,x,y){
   const pos=state.positions[id]||={x,y};pos.x=x;pos.y=y;
   const el=nodeElement(id);
-  if(el){
-    if(el.style.left!==x+'px')el.style.left=x+'px';
-    if(el.style.top!==y+'px')el.style.top=y+'px';
-  }
+  if(el)paintCardPosition(el,x,y);
 }
 function pinNode(id){
   const lane=state.lanes.find(l=>l.id===nodeElement(id)?.dataset.lane)||findNode(id)?.lane;
@@ -1092,10 +1139,38 @@ function ensurePositions(){
   }
 }
 let cameraFrame=0,paintedCameraTransform='';
+let overviewZoomTimer=0,panIdleTimer=0;
+function panActive(){
+  return gesture?.kind==='pan'||panIdleTimer!==0;
+}
+// A short gap between strokes is still part of the same pan. Keep result
+// reads and edits live, then paint all ready lanes once before camera save.
+function settlePan(){
+  clearTimeout(panIdleTimer);
+  panIdleTimer=setTimeout(()=>{
+    panIdleTimer=0;
+    if(readyLanes.size)scheduleHistoryPaint();
+    warmNearbyPreviews();
+  },140);
+}
+function finishOverviewZoom(){
+  clearTimeout(overviewZoomTimer);overviewZoomTimer=0;
+  world.style.removeProperty('will-change');
+  warmNearbyPreviews();
+}
+function prepareOverviewZoom(){
+  if(camera.z>1||camera.z===syncedZoom)return;
+  // Reuse the world layer during a pinch. Release it at rest so text and
+  // images rasterize at the exact final scale, including after a reversal.
+  if(!overviewZoomTimer)world.style.willChange='transform';
+  clearTimeout(overviewZoomTimer);
+  overviewZoomTimer=setTimeout(finishOverviewZoom,140);
+}
 function scheduleCameraPaint(){
   if(!cameraFrame)cameraFrame=requestAnimationFrame(syncCamera);
 }
 function syncCamera(){
+  if(overviewZoomTimer&&camera.z>1)finishOverviewZoom();
   cancelAnimationFrame(cameraFrame);cameraFrame=0;
   const transform='translate('+camera.x+'px,'+camera.y+'px) scale('+camera.z+')';
   if(paintedCameraTransform!==transform){
@@ -1103,13 +1178,17 @@ function syncCamera(){
   }
   const scale=String(composerScale());
   if(composerFrame.style.getPropertyValue('--composer-scale')!==scale)composerFrame.style.setProperty('--composer-scale',scale);
-  let spacing=gridStep*camera.z;
-  while(spacing<16)spacing*=2;
-  while(spacing>48)spacing/=2;
-  viewport.style.backgroundSize=spacing+'px '+spacing+'px';
+  if(syncedZoom!==camera.z){
+    let spacing=gridStep*camera.z;
+    while(spacing<16)spacing*=2;
+    while(spacing>48)spacing/=2;
+    viewport.style.backgroundSize=spacing+'px '+spacing+'px';
+    const zoomLabel=Math.round(camera.z*100)+'%';
+    // Keep the label node so descendant selectors remain valid.
+    const label=$('zoom').firstChild;
+    if(label.data!==zoomLabel)label.data=zoomLabel;
+  }
   viewport.style.backgroundPosition=camera.x+'px '+camera.y+'px';
-  const zoomLabel=Math.round(camera.z*100)+'%';
-  if($('zoom').textContent!==zoomLabel)$('zoom').textContent=zoomLabel;
   positionPopups();
   if(syncedZoom!==camera.z)for(const image of nearbyImages)loadBoardImage(image);
   if(syncedZoom!==camera.z&&state.draft){
@@ -1134,10 +1213,12 @@ function fit(initial=false){
   camera.y=initial&&overflowY?75-minY*camera.z:(h-(maxY-minY)*camera.z)/2-minY*camera.z;
   syncCamera();if(!initial)save();
 }
-function zoomTo(z,point={x:viewport.clientWidth/2,y:viewport.clientHeight/2},persist=save){
+function zoomTo(z,point={x:viewport.clientWidth/2,y:viewport.clientHeight/2},continuous=false){
   const anchor=worldAt(point.x,point.y);
   camera.z=clamp(z,.1,MAX_ZOOM);camera.x=point.x-anchor.x*camera.z;camera.y=point.y-anchor.y*camera.z;
-  syncCamera();persist();
+  if(continuous)prepareOverviewZoom();
+  syncCamera();
+  if(continuous)scheduleCameraSave();else save();
 }
 function locate(id,zoom=camera.z,center=visibleCanvasCenter(),persist=true){
   const p=position(id),el=nodeElement(id);if(!p||!el)return;
@@ -1526,10 +1607,12 @@ function cardHtml(l,n){
   const imageSize=size||(info?[info.width,info.height]:asset?.width>0&&asset?.height>0?[Number(asset.width),Number(asset.height)]:null);
   const dimensions=imageSize?' width="'+imageSize[0]+'" height="'+imageSize[1]+'"':'';
   const deferred=imageObserver&&imageSize&&!asset.previewUrl&&/^\/(uploads|media)\//.test(asset.url);
+  const localPreview=imageObserver&&asset?.previewUrl&&/^\/(uploads|media)\//.test(asset.previewUrl);
   const source=deferred?' data-board-src="'+escape(asset.url)+'" data-version="'+(info?.version||'')+'"'+
     ' style="aspect-ratio:'+imageSize[0]+'/'+imageSize[1]+'"'+
+    (info?.previewZoom?' data-preview-zoom="'+info.previewZoom+'"':'')+
     (info?.preview?' data-board-preview="'+escape(asset.url+'?board-preview='+info.version)+'" data-preview-edge="'+info.preview+'"':''):
-    asset?' src="'+escape(asset.previewUrl||asset.url)+'"':'';
+    asset?(localPreview?' data-board-preview="'+escape(asset.previewUrl)+'"':'')+' src="'+escape(asset.previewUrl||asset.url)+'"':'';
   const canRedo=l.kind==='real'&&l.threadId&&n.turnId&&n.status==='completed'&&n.kind==='generatedImage';
   const inlineRetry=canRedo&&n.expansionIssue&&!asset;
   const text=inlineRetry?'<div class="textpic reply-prose"><p>'+escape(n.expansionIssue.issue)+'</p>'+
@@ -1771,7 +1854,7 @@ function orderBoardItems(container,items){
   for(const child of [...container.children]){
     if(keep.has(child))continue;
     observeSizes.unobserve(child);
-    const image=child.querySelector('img[data-board-src]');
+    const image=child.querySelector('img[data-board-src],img[data-board-preview]');
     if(image){imageObserver.unobserve(image);nearbyImages.delete(image);}
     progressBeams.get(child)?.();
     setCardFilmWait(child,false);
@@ -1838,16 +1921,14 @@ function reconcileCards(rows){
         if(size<=pixels){slots--;pixels-=size;loadBoardImage(image,true);}
       }
     }
-    if(card.style.left!==x+'px'||card.style.top!==y+'px'){
-      card.style.left=x+'px';card.style.top=y+'px';changed.add(node.id);
-    }
+    if(paintCardPosition(card,x,y))changed.add(node.id);
     return card;
   });
   const previousIds=[...elements.keys()];
   const structureChanged=children.length!==previousIds.length||children.some((el,i)=>el.dataset.node!==previousIds[i]);
   const domChanged=orderBoardItems($('nodes'),children);
   for(const child of mounted){
-    const image=child.querySelector('img[data-board-src]');
+    const image=child.querySelector('img[data-board-src],img[data-board-preview]');
     if(image)imageObserver.observe(image);
     const audioCard=child.querySelector('.audio-card');
     if(audioCard)mountAudioCard(audioCard,notice);
@@ -1883,7 +1964,9 @@ let collectionMarkup='',boardGeometry='';
 function renderBoard(incremental=false){
   const groups=state.collections||[];
   collectionForNode=new Map(groups.flatMap(group=>group.members.map(id=>[id,group])));
-  for(const l of state.lanes)reconcileBoardRows(l);
+  // A history refresh after a pan should scan the position table only once.
+  const pendingPositions=Object.keys(state.positions).filter(id=>id.includes('~pending~'));
+  for(const l of state.lanes)reconcileBoardRows(l,pendingPositions);
   reconcileInlineImages();
   reconcileFoldedRows();
   ensurePositions();
@@ -1997,7 +2080,7 @@ function updateMovedEdges(moved){
   if(state.draft||pendingMenu||gesture?.kind==='wire')drawDraftEdges();
   for(const link of links){
     const geom=sequenceGeometry(link.lane,link.from,link.to);
-    if(!geom)continue;
+    if(!geom||link.path.getAttribute('d')===geom.d)continue;
     link.a=geom.a;link.b=geom.b;
     edgeMarkup.delete(link.path.ownerSVGElement);
     link.path.setAttribute('d',geom.d);link.path.classList.toggle('row-wrap',geom.wrap);
@@ -2078,7 +2161,7 @@ function routeReferences(group){
       const dx=Math.min(155,Math.abs(a.x-b.x)*.45);
       link.d='M '+a.x+' '+a.y+' C '+a.x+' '+(a.y+55)+' '+(b.x+(left?-dx:dx))+' '+b.y+' '+b.x+' '+b.y;
     }else link.d=verticalCurve(a,{x:p.x+WIDTH/2,y:p.y});
-    if(link.path){
+    if(link.path&&link.path.getAttribute('d')!==link.d){
       edgeMarkup.delete(link.path.ownerSVGElement);
       link.path.setAttribute('d',link.d);
     }
@@ -4463,14 +4546,14 @@ function needsHistory(l){
 const historyJobs=new WeakMap(),readyLanes=new Set();
 let historyFrame=0,historyRetry=0,sweeping=false;
 function scheduleHistoryPaint(){
-  if(!historyFrame&&!historyRetry)historyFrame=requestAnimationFrame(paintHistory);
+  if(!historyFrame&&!historyRetry&&!panActive())historyFrame=requestAnimationFrame(paintHistory);
 }
 function paintHistory(){
   cancelAnimationFrame(historyFrame);historyFrame=0;
   clearTimeout(historyRetry);historyRetry=0;
   if(!readyLanes.size)return;
-  if(gesture||pendingMenu)return; // clearGesture / closeMenu resume the paint.
-  if(busy){historyRetry=setTimeout(paintHistory,80);return;}
+  if(gesture||pendingMenu||panIdleTimer)return; // Resumed on release, menu close or pan idle.
+  if(busy||overviewZoomTimer){historyRetry=setTimeout(paintHistory,80);return;}
   const lanes=state.lanes.filter(l=>readyLanes.has(l));
   readyLanes.clear();
   if(!lanes.length)return;
@@ -6477,7 +6560,7 @@ document.addEventListener('gesturestart',e=>{
 },zoomGestureOptions);
 document.addEventListener('gesturechange',e=>{
   e.preventDefault();
-  if(trackpadPinch)zoomTo(trackpadPinch.zoom*e.scale,trackpadPinch.point??undefined,scheduleCameraSave);
+  if(trackpadPinch)zoomTo(trackpadPinch.zoom*e.scale,trackpadPinch.point??undefined,true);
 },zoomGestureOptions);
 document.addEventListener('gestureend',e=>{
   e.preventDefault();
@@ -6492,11 +6575,11 @@ viewport.addEventListener('wheel',e=>{
   const unit=e.deltaMode===1?16:e.deltaMode===2?viewport.clientHeight:1;
   const dx=e.deltaX*unit,dy=e.deltaY*unit;
   if(e.ctrlKey||e.metaKey){
-    if(!trackpadPinch)zoomTo(camera.z*Math.exp(-clamp(dy,-140,140)*.006),pointerAt(e),scheduleCameraSave);
+    if(!trackpadPinch)zoomTo(camera.z*Math.exp(-clamp(dy,-140,140)*.006),pointerAt(e),true);
     return;
   }
   camera.x-=e.shiftKey&&!dx?dy:dx;camera.y-=e.shiftKey?0:dy;
-  scheduleCameraPaint();scheduleCameraSave();
+  scheduleCameraPaint();settlePan();scheduleCameraSave();
 },{passive:false});
 function openFromPort(id){
   const p=endpoint(id,'bottom');if(p)openSourceActions(id,{x:p.x+14,y:p.y+32});
@@ -6640,11 +6723,16 @@ function clearGesture(keepCopy=false){
   }
   if(!marquee.hidden){marquee.hidden=true;highlightSelection(state.selected);}
   if(gesture?.el)gesture.el.classList.remove('dragged','wire-source');
-  const wasPan=gesture?.kind==='pan';
+  const pan=gesture?.kind==='pan'?gesture:null;
   gesture=null;previewEnd=null;viewport.classList.remove('wiring','grabbing');
-  if(readyLanes.size)scheduleHistoryPaint();
-  if(wasPan){if(cameraFrame)syncCamera();}
-  else if(draftPlane)drawDraftEdges();
+  if(pan){
+    if(cameraFrame)syncCamera();
+    if(pan.moved||cameraSaveTimer)scheduleCameraSave();
+    settlePan();
+  }else{
+    if(readyLanes.size)scheduleHistoryPaint();
+    if(draftPlane)drawDraftEdges();
+  }
 }
 const touches=new Map();
 let lastTap=null;
@@ -6735,7 +6823,7 @@ viewport.addEventListener('pointermove',e=>{
     if(touches.size<2)return;const [a,b]=[...touches.values()];
     camera.z=clamp(g.z*Math.hypot(a.x-b.x,a.y-b.y)/g.d,.1,MAX_ZOOM);
     camera.x=(a.x+b.x)/2-g.anchor.x*camera.z;camera.y=(a.y+b.y)/2-g.anchor.y*camera.z;
-    syncCamera();return;
+    prepareOverviewZoom();syncCamera();return;
   }
   if(g.pointer!==e.pointerId)return;
   const dx=p.x-g.start.x,dy=p.y-g.start.y;
@@ -6769,6 +6857,9 @@ viewport.addEventListener('pointerup',e=>{
   const g=gesture;if(!g)return;
   if(g.kind==='pinch'){clearGesture();save();return;}
   if(g.pointer!==e.pointerId)return;
+  if(g.kind==='pan'&&g.moved){
+    clearGesture(true);lastTap=null;return;
+  }
   const p=pointerAt(e),point=worldAt(p.x,p.y),under=document.elementFromPoint(e.clientX,e.clientY);
   if(g.kind==='box'&&g.moved&&!busy){
     state.selected=boxSelection(g,p);

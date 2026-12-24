@@ -7,6 +7,7 @@ import {mkdir,mkdtemp,readFile,realpath,rm,writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {createHash} from 'node:crypto';
+import {crc32} from 'node:zlib';
 import assert from 'node:assert/strict';
 
 const root=await mkdtemp(join(tmpdir(),'board-performance-'));
@@ -89,6 +90,29 @@ try{
   await page.emulateMedia({reducedMotion:'no-preference'});
   await page.waitForSelector('#edges animateTransform',{state:'attached'});
   console.log('PASS drag, branch and reference paths, live wire cancellation, selection animation, reduced motion and reload');
+  // Zoom around an off-centre pointer, then reverse with a trackpad pinch.
+  // The selected wire must keep animating without replacing its DOM.
+  const overview=await page.evaluate(()=>{
+    const world=document.querySelector('#world'),viewport=document.querySelector('#viewport');
+    const label=document.querySelector('#zoom').firstChild,wire=world.querySelector('#edges animateTransform');
+    const point={clientX:423,clientY:311};
+    const anchor=()=>new DOMPoint(point.clientX,point.clientY).matrixTransform(new DOMMatrix(world.style.transform).inverse());
+    const start=anchor();
+    for(let i=0;i<2;i++)viewport.dispatchEvent(new WheelEvent('wheel',{...point,bubbles:true,cancelable:true,ctrlKey:true,deltaY:Math.log(2)/.006}));
+    const mid=anchor(),percent=label.data,layer=world.style.willChange;
+    for(const type of ['gesturestart','gesturechange','gestureend']){
+      const event=new MouseEvent(type,{...point,bubbles:true,cancelable:true});
+      Object.defineProperty(event,'scale',{value:4});
+      viewport.dispatchEvent(event);
+    }
+    const end=anchor();
+    return {percent,layer,restored:label.data,labelKept:label.isConnected,wireKept:wire?.isConnected,
+      anchored:[mid,end].every(p=>Math.hypot(p.x-start.x,p.y-start.y)<.001)};
+  });
+  assert.deepEqual(overview,{percent:'19%',layer:'transform',restored:'75%',labelKept:true,wireKept:true,anchored:true});
+  await page.waitForFunction(()=>!document.querySelector('#world').style.willChange);
+  assert.deepEqual(await paths(),moved);
+  console.log('PASS overview wheel, pinch reversal, anchor, label reuse, selected wire and layer release');
   // Two large originals (one upload and one history file) plus a distant
   // copy test both image routes without using any real projects or threads.
   const bytes=Buffer.from(await page.evaluate(()=>{
@@ -156,6 +180,7 @@ try{
   await mouse.move(625,240);await page.keyboard.down('Control');
   await mouse.wheel(0,-135);await page.keyboard.up('Control');
   await loaded(1,4096);
+  assert.equal(await page.locator('#world').evaluate(el=>el.style.willChange),'');
   assert.deepEqual(await heights(),initial);
   await mouse.wheel(0,135);
   const far=await pictures.nth(2).boundingBox();
@@ -181,6 +206,25 @@ try{
     const located=await pictures.nth(2).boundingBox();
     assert.ok(located.x>0&&located.x+located.width<1600);
   }
+  // Exercise the reverse zoom with a real 4K PNG whose first IDAT is beyond 16 KiB.
+  const metadata=Buffer.alloc(32*1024+12,65);
+  metadata.writeUInt32BE(metadata.length-12);
+  metadata.write('tEXtComment\0',4);
+  metadata.writeUInt32BE(crc32(metadata.subarray(4,-4)),metadata.length-4);
+  const marked=Buffer.concat([bytes.subarray(0,33),metadata,bytes.subarray(33)]);
+  const photo={key:'fixture/marked.png',url:'/media/fixture/marked.png'};
+  await writeFile(join(dir,'marked.png'),marked);
+  const overviewId=crypto.randomUUID(),small=structuredClone(fixture);
+  small.camera.z=.18;
+  small.lanes[0].nodes[1].assets=[photo];
+  await post('write',{id:overviewId,name:'全局缩放',revision:0,board:small});
+  await page.goto(base+'/?project='+overviewId);
+  await loaded(1,scaled);
+  await page.locator('#zoom').click();
+  await loaded(1,4096);
+  assert.equal(await pictures.nth(1).getAttribute('src'),photo.url);
+  assert.equal(hash(Buffer.from(await (await fetch(base+photo.url)).arrayBuffer())),hash(marked));
+  console.log('PASS 4K PNG with long metadata, overview, original at 100% and exact bytes');
   const prior=sized.project.imageSizes[local.url].version;
   await writeFile(join(dir,'test.png'),await readFile(new URL('../assets/fox.jpg',import.meta.url)));
   const replaced=await post('read',{id:photos,imageSizes:true});
@@ -188,6 +232,53 @@ try{
   assert.equal((await fetch(base+local.url+'?board-preview='+prior)).status,404);
   assert.deepEqual(errors,[]);
   console.log('PASS viewport, geometry, zoom, references, original 4K bytes and legacy project integrity');
+  // A fractional position has a shorter CSS serialization than its JS value.
+  // A refresh of a different lane must not move these cards or restart their wires.
+  const panId=crypto.randomUUID(),stable=lane('pinned',120.123456789,145.987654321);
+  const incoming={...lane('incoming',1070,150),kind:'real',threadId:'incoming',lastRunAt:Date.now(),clarificationsSynced:true};
+  await post('write',{id:panId,name:'连续平移与消息到达',revision:0,board:{...board,lanes:[stable,incoming]}});
+  const pan=await browser.newPage({viewport:{width:1600,height:960}});
+  pan.on('pageerror',e=>errors.push(e.message));
+  pan.setDefaultTimeout(7000);
+  await pan.route('**/api/coach-check',r=>r.fulfill({json:{enabled:false}}));
+  await pan.route('**/api/turn-activity',r=>r.fulfill({json:{turns:{}}}));
+  let remoteTitle=incoming.title;
+  await pan.route('**/api/history',r=>r.fulfill({json:{nodes:incoming.nodes,title:remoteTitle,turnStates:[]}}));
+  await pan.route('**/app.js*',async r=>{
+    const response=await r.fetch();
+    await r.fulfill({response,body:await response.text()+'\nwindow.testSync=()=>sync(true,state.lanes.filter(l=>l.threadId));'});
+  });
+  const now=Date.now();
+  await pan.clock.install({time:now});
+  await pan.goto(base+'/?project='+panId);
+  await pan.waitForFunction(()=>document.querySelectorAll('.card').length===10&&
+    [...document.querySelectorAll('#world img[src]')].every(i=>i.complete));
+  await pan.clock.pauseAt(now+15000);
+  await pan.clock.runFor(60);
+  await pan.evaluate(()=>{
+    const plane=document.querySelector('[data-edge-lane="pinned"]');
+    window.panWire=plane.querySelector('.sequence');
+    window.panMutations=0;
+    new MutationObserver(list=>window.panMutations+=list.length).observe(plane,{subtree:true,childList:true,attributeFilter:['d']});
+  });
+  const groupTitle=pan.locator('[data-group="incoming"] .group-title-button');
+  assert.equal(await groupTitle.textContent(),incoming.title);
+  remoteTitle='有新消息';
+  await pan.locator('#viewport').focus();
+  await pan.keyboard.down('Space');
+  for(let i=0;i<2;i++){
+    await pan.mouse.move(830,720);await pan.mouse.down();await pan.mouse.move(850,750);
+    await pan.evaluate(()=>window.testSync());
+    await pan.clock.runFor(220);
+    await pan.mouse.up();await pan.clock.runFor(55);
+    assert.equal(await groupTitle.textContent(),'incoming');
+  }
+  await pan.keyboard.up('Space');
+  await pan.clock.runFor(220);
+  assert.equal(await groupTitle.textContent(),'有新消息');
+  assert.equal(await pan.evaluate(()=>window.panWire.isConnected&&window.panMutations===0),true);
+  await pan.close();
+  console.log('PASS rapid pans defer history, preserve fractional cards and reuse unchanged wires');
   const lanes=['fast','slow'].map((id,i)=>{
     const l=lane(id,100+950*i,140);
     const turnId=id+'-turn';
@@ -241,8 +332,12 @@ try{
   await page.waitForFunction(()=>window.waves===1);
   assert.equal(await output.getAttribute('src'),asset.url);
   assert.deepEqual(requests,{fast:2,slow:1});
+  // A completed result arriving during a wheel gesture still paints exactly once.
+  await page.evaluate(()=>document.querySelector('#viewport').dispatchEvent(
+    new WheelEvent('wheel',{bubbles:true,cancelable:true,ctrlKey:true,clientX:760,clientY:450,deltaY:80})));
   slow.resolve();
   await page.locator('[data-node="slow_slow-turn#out"] img').waitFor();
+  assert.equal(await page.locator('#world').evaluate(el=>el.style.willChange),'');
   await page.waitForFunction(()=>window.waves===2&&!document.querySelector('.film-develop'));
   await page.waitForFunction(()=>document.querySelector('#storage').textContent==='本机保存');
   assert.equal((await post('read',{id})).project.board.lanes.filter(l=>l.generation.outputId).length,2);
