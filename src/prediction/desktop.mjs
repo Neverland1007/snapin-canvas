@@ -105,30 +105,67 @@ async function windowDecision(id,turnId,now,title,signal){
   return approved(id,turnId,now,undefined,scope);
 }
 
-export function desktopPredictions({enabled,lookup=windowDecision,read=scan,resolveTitle,now=Date.now}){
+export function desktopPredictions({enabled,lookup=windowDecision,read=scan,resolveTitle,now=Date.now,
+  warm=()=>scan(null,new AbortController().signal,['--warmup']),busy=()=>false,
+  schedule=(fn,ms)=>setTimeout(fn,ms).unref()}){
+  let warming;
+  function warmup(){
+    if(!enabled)return;
+    return warming??=Promise.resolve().then(warm).catch(()=>false);
+  }
   const latest=new Map(),running=new Map();
   function invalidate(id){
+    const entry=latest.get(id);
+    clearTimeout(entry?.timer);
+    clearTimeout(entry?.expiry);
     latest.delete(id);
     running.get(id)?.controller.abort();
     running.delete(id);
+  }
+  // Remember only live turns. Opening old boards must not start window scans.
+  function started(id,turnId,observedAt=now()){
+    if(!enabled||!uuid.test(id)||!uuid.test(turnId))return;
+    const prev=latest.get(id);
+    if(prev?.observedAt>observedAt)return;
+    invalidate(id);
+    if(latest.size>=256)invalidate(latest.keys().next().value);
+    latest.set(id,{turnId,active:true,observedAt});
+  }
+  function prefetch(id,entry,attempt=0){
+    // Codex may display the hint a few seconds after the final answer.
+    const delay=[900,3000,6500][attempt];
+    if(!delay)return;
+    entry.timer=schedule(async()=>{
+      if(latest.get(id)!==entry||entry.cache||running.has(id))return;
+      // Reserve a slot for foreground reads. Never start a turn to get a hint.
+      if(running.size===0)await get(id,entry.turnId);
+      if(latest.get(id)===entry&&!entry.cache)prefetch(id,entry,attempt+1);
+    },delay);
   }
   function observe(id,turn,items,title,observedAt){
     if(!enabled||!uuid.test(id))return;
     const prev=latest.get(id);
     if(prev?.observedAt>observedAt)return;
+    if(turn?.status==='inProgress'||turn?.status==='confirming')return started(id,turn.id,observedAt);
     if(turn?.status!=='completed'||!uuid.test(turn.id)||!Array.isArray(items)){invalidate(id);return;}
     const input=items.findLast(i=>i.type==='userMessage');
     const output=items.findLast(i=>i.type==='agentMessage'&&i.phase!=='commentary');
     const question=input?.content?.filter(c=>c.type==='text').map(c=>c.text).join('\n').trim().slice(-8192);
     const answer=output?.text?.trim().slice(-24_576);
     const name=title??prev?.title;
-    if(!answer){invalidate(id);return;}
-    if(prev?.turnId===turn.id&&prev.title===name&&prev.question===question&&prev.answer===answer){
+    if(!answer){
+      if(!prev?.active||prev.turnId!==turn.id)invalidate(id);
+      return;
+    }
+    if(prev?.turnId===turn.id&&(!prev.title||prev.title===name)&&prev.question===question&&prev.answer===answer){
+      prev.title=name;
       prev.observedAt=observedAt;return;
     }
     invalidate(id);
     if(latest.size>=256)invalidate(latest.keys().next().value);
-    latest.set(id,{turnId:turn.id,title:name,question,answer,observedAt});
+    const entry={turnId:turn.id,title:name,question,answer,observedAt};
+    latest.set(id,entry);
+    if(prev?.active&&prev.turnId===turn.id)prefetch(id,entry);
   }
   function unambiguous(id,entry){
     const at=now();
@@ -137,21 +174,38 @@ export function desktopPredictions({enabled,lookup=windowDecision,read=scan,reso
   }
   async function get(id,turnId,signal){
     const entry=latest.get(id);
-    if(signal?.aborted||!entry||entry.turnId!==turnId||now()-entry.observedAt>75_000)return null;
+    if(signal?.aborted||busy(id)||!entry||entry.active||entry.turnId!==turnId||now()-entry.observedAt>75_000)return null;
     if(running.has(id))return subscribe(id,running.get(id),signal);
     if(running.size>=2)return null;
     const controller=new AbortController();
     const task=(async()=>{
       // Reading the local title does not submit a turn or start a model.
-      entry.title||=await resolveTitle?.(id);
+      if(!entry.title){
+        const resolved=await resolveTitle?.(id);
+        if(entry.title&&entry.title!==resolved)return null;
+        entry.title=resolved;
+      }
       const {title,question,answer}=entry;
       if(controller.signal.aborted||!unambiguous(id,entry))return null;
       const approval=await lookup(id,turnId,now(),title,controller.signal);
       if(!approval||controller.signal.aborted||!unambiguous(id,entry))return null;
-      const text=await read({...approval,title,question:question||'',answer},controller.signal);
+      // The helper checks the live input and transcript before reusing any OCR.
+      const cached=entry.cache;
+      const known=cached?.pid===approval.pid&&cached.stamp===approval.stamp?cached.signature:undefined;
+      const result=await read({...approval,title,question:question||'',answer,known},controller.signal);
+      const reuse=known&&result?.unchanged===true;
+      const text=reuse?cached.text:typeof result==='string'?result:result?.text;
+      if(!reuse){
+        clearTimeout(entry.expiry);
+        delete entry.cache;
+      }
       if(typeof text!=='string'||!text.trim()||text.length>2048||/[\x00-\x1f\x7f]/.test(text))return null;
       const current=await lookup(id,turnId,now(),title,controller.signal);
-      if(controller.signal.aborted||!unambiguous(id,entry)||current?.pid!==approval.pid||current?.stamp!==approval.stamp)return null;
+      if(controller.signal.aborted||busy(id)||!unambiguous(id,entry)||current?.pid!==approval.pid||current?.stamp!==approval.stamp)return null;
+      if(!reuse&&typeof result?.signature==='string'&&result.signature){
+        entry.cache={...approval,signature:result.signature,text};
+        entry.expiry=setTimeout(()=>{delete entry.cache;},60_000).unref();
+      }
       return text;
     })().catch(()=>null).finally(()=>{if(running.get(id)?.controller===controller)running.delete(id);});
     const work={controller,task,waiters:0};
@@ -173,5 +227,5 @@ export function desktopPredictions({enabled,lookup=windowDecision,read=scan,reso
       return signal?.aborted?null:result;
     }finally{signal?.removeEventListener('abort',stop);}
   }
-  return {observe,get,invalidate};
+  return {warmup,started,observe,get,invalidate};
 }

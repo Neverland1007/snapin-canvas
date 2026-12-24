@@ -39,6 +39,10 @@ const {projectDir,uploads,coachDir,storageScope,memberMode,legacyPreferences}=bo
 const predictions=desktopPredictions({
   enabled:process.platform==='darwin'&&!memberMode&&!process.env.BOARD_PROJECT_DIR&&
     !process.env.BOARD_CODEX&&process.env.BOARD_PREDICTIONS!=='0',
+  busy:id=>{
+    const writer=writers.get(id);
+    return Boolean(writer?.active||writer?.submitting||writer?.queued.size);
+  },
   resolveTitle:async id=>threadTitle((await rpc('thread/read',{threadId:id,includeTurns:false})).thread)
 });
 const largeImages=largeExpansionService({base,uploads,referenceFiles});
@@ -307,7 +311,6 @@ class TurnWriter extends Codex {
       notifyCanvas('image-ready',p.turnId);
     }
     if(method==='turn/started'){
-      predictions.invalidate(this.id);
       this.started(p.turn);
       notifyCanvas('activity-ready');
     }
@@ -315,7 +318,12 @@ class TurnWriter extends Codex {
       this.imageTool?.close();
       this.finished.add(p.turn.id);
       if(this.active===p.turn.id)this.active=null;
-      if(this.activityTurn?.id===p.turn.id)Object.assign(this.activityTurn,turnState(p.turn));
+      if(this.activityTurn?.id===p.turn.id){
+        Object.assign(this.activityTurn,turnState(p.turn));
+        // Some desktop versions send only the status. The regular history
+        // sync supplies the final message when it was absent from this event.
+        if(p.turn.items?.length)predictions.observe(this.id,p.turn,p.turn.items,undefined,Date.now());
+      }
       if(this.stopping?.turnId===p.turn.id)this.stopping.resolve(p.turn.status);
       notifyCanvas('activity-ready');
     }
@@ -350,6 +358,7 @@ class TurnWriter extends Codex {
   }
   started(turn){
     if(this.finished.has(turn.id)||!activeTurn(turn.status))return;
+    predictions.started(this.id,turn.id);
     this.imageTool?.bind(turn.id);
     this.active=turn.id;
     if(this.activityTurn?.id!==turn.id)this.activityTurn={...turnState(turn),events:new Map()};
@@ -1333,14 +1342,10 @@ const server=http.createServer(async(req,res)=>{
       const b=await readBody(req,submitting?messageLimit*4:prepareGuide?messageLimit:64000);
       if(url.pathname==='/api/composer-prediction'){
         if(!validId(b.id)||!validId(b.turnId))throw Error('对话或轮次编号无效');
-        const active=()=>{
-          const writer=writers.get(b.id);
-          return writer?.active||writer?.submitting||writer?.queued.size;
-        };
         const controller=new AbortController();
         res.once('close',()=>{if(!res.writableEnded)controller.abort();});
-        const text=active()?null:await predictions.get(b.id,b.turnId,controller.signal);
-        return json({id:b.id,turnId:b.turnId,text:active()?null:text});
+        const text=await predictions.get(b.id,b.turnId,controller.signal);
+        return json({id:b.id,turnId:b.turnId,text});
       }
       if(url.pathname==='/api/image-upscale'){
         const controller=new AbortController();
@@ -1539,5 +1544,8 @@ const server=http.createServer(async(req,res)=>{
   }catch(e){json({error:e.message},e.status===409?409:400);}
 });
 server.on('error',e=>{console.error(e.message);process.exit(1);});
-server.listen(port,'127.0.0.1',()=>console.log('Snapin Canvas '+origin));
+server.listen(port,'127.0.0.1',()=>{
+  console.log('Snapin Canvas '+origin);
+  void predictions.warmup();
+});
 process.on('exit',()=>bridge?.child.kill());

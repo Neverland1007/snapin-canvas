@@ -133,3 +133,106 @@ test('when old desktop logs are gone, fallback requires a confirmed live window'
   const scope={pid:456,start:100};
   assert.deepEqual(await approved(id,turnId,200000,root,scope),stamp);
 });
+
+test('warmup runs once without touching a window or resolving a conversation',async()=>{
+  let warmed=0;
+  const warm=async()=>{warmed++;return true;};
+  const x=setup({warm});
+  await Promise.all([x.reader.warmup(),x.reader.warmup()]);
+  await setup({enabled:false,warm}).reader.warmup();
+  assert.equal(warmed,1);
+  assert.equal(x.count(),0);
+  assert.equal(await setup({warm:async()=>{throw Error('unavailable');}}).reader.warmup(),false);
+});
+
+function background(options={}){
+  const tasks=[],reads=[];
+  const x=setup({
+    schedule:(fn,ms)=>{tasks.push({fn,ms});},
+    read:async({known})=>{
+      reads.push(known);
+      return known==='same-frame'?{unchanged:true}:{text:hint,signature:'same-frame'};
+    },...options
+  });
+  return {...x,reads,tasks,next:()=>tasks.shift().fn()};
+}
+test('prefetch only on a live completion and reuse only after a current frame check',async()=>{
+  const x=background();
+  x.observe(randomUUID());
+  assert.equal(x.tasks.length,0);
+  x.observe(turnId,'inProgress');
+  assert.equal(await x.get(),null);
+  x.observe();x.observe();
+  assert.equal(x.tasks.length,1);
+  await x.next();
+  assert.deepEqual(x.reads,[undefined]);
+  assert.equal(await x.get(),hint);
+  assert.deepEqual(x.reads,[undefined,'same-frame']);
+  assert.equal(x.tasks.length,0);
+});
+test('new turn, duplicate window title and rename cancel queued scans',async()=>{
+  for(const mode of ['turn','duplicate','rename']){
+    const x=background();
+    x.reader.started(id,turnId);x.observe();
+    if(mode==='turn')x.reader.started(id,randomUUID());
+    if(mode==='duplicate')x.observe(randomUUID(),'completed','分析',randomUUID());
+    if(mode==='rename')x.observe(turnId,'completed','new name');
+    await x.next();
+    assert.deepEqual(x.reads,[]);
+  }
+});
+test('late decisions retry a bounded number of times and never send user input',async()=>{
+  let checks=0;
+  const x=background({lookup:async()=>{checks++;return null;}});
+  x.reader.started(id,turnId);
+  x.observe();
+  for(let i=0;i<3;i++)await x.next();
+  assert.equal(checks,3);
+  assert.equal(x.tasks.length,0);
+  assert.equal(x.reads.length,0);
+});
+test('never replay after a changed or missing frame, process change or revoked decision',async()=>{
+  let decision=stamp,frame='a';
+  const x=background({lookup:async()=>decision,read:async({known})=>
+    !frame?null:known===frame?{unchanged:true}:{text:frame,signature:frame}});
+  x.reader.started(id,turnId);x.observe();await x.next();
+  assert.equal(await x.get(),'a');
+  frame='b';
+  assert.equal(await x.get(),'b');
+  decision=null;
+  assert.equal(await x.get(),null);
+  decision={pid:457,stamp:101};frame=null;
+  assert.equal(await x.get(),null);
+});
+test('prefetch and a newly opened composer share OCR and ignore cancelled work',async()=>{
+  const start=Promise.withResolvers(),end=Promise.withResolvers();
+  let calls=0;
+  const x=background({read:async(_,signal)=>{calls++;start.resolve(signal);return end.promise;}});
+  x.reader.started(id,turnId);x.observe();
+  const work=x.next();
+  const signal=await start.promise;
+  const result=x.get();
+  x.reader.started(id,randomUUID());
+  assert.ok(signal.aborted);
+  end.resolve({text:hint,signature:'frame'});
+  await work;
+  assert.equal(await result,null);
+  assert.equal(calls,1);
+  assert.equal(x.tasks.length,0);
+});
+test('prefetch waits for a busy writer, tolerates a late title and stops on success',async()=>{
+  let busy=true;
+  const x=background({busy:()=>busy});
+  x.reader.started(id,turnId);
+  x.observe(turnId,'completed','');
+  x.observe();
+  assert.equal(x.tasks.length,1);
+  await x.next();
+  assert.equal(x.reads.length,0);
+  busy=false;
+  await x.next();
+  assert.equal(x.reads.length,1);
+  assert.equal(x.tasks.length,0);
+  busy=true;
+  assert.equal(await x.get(),null);
+});

@@ -11,6 +11,7 @@ struct Request: Decodable {
   let title: String
   let question: String
   let answer: String
+  let known: String?
 }
 
 func normalized(_ s: String) -> String {
@@ -339,11 +340,46 @@ func window(_ title: String) async throws -> SCWindow? {
   return selected.count == 1 ? selected.first : nil
 }
 
+// Warm Vision using only synthetic pixels. Never enumerate or capture windows here.
+@MainActor func warmVision() throws -> Bool {
+  guard let bitmap = NSBitmapImageRep(
+    bitmapDataPlanes: nil, pixelsWide: 960, pixelsHigh: 98, bitsPerSample: 8,
+    samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
+    bytesPerRow: 0, bitsPerPixel: 0), let context = NSGraphicsContext(bitmapImageRep: bitmap)
+  else { return false }
+  NSGraphicsContext.saveGraphicsState()
+  NSGraphicsContext.current = context
+  NSColor.white.setFill()
+  NSRect(x: 0, y: 0, width: 960, height: 98).fill()
+  ("画布 Canvas" as NSString).draw(at: NSPoint(x: 16, y: 32), withAttributes: [
+    .font: NSFont.systemFont(ofSize: 28), .foregroundColor: NSColor.gray,
+  ])
+  NSGraphicsContext.restoreGraphicsState()
+  guard let image = bitmap.cgImage else { return false }
+  return try !readLines(image, Gray(image), 1.25, reverse: false).isEmpty
+}
+
+// Only reuse verified text if both the input and the visible conversation
+// still match. Ignore unrelated panels outside this conversation's column.
+func frameSignature(_ image: CGImage, _ input: SHA256.Digest) -> String? {
+  guard let box = locate(image), let transcript = image.cropping(
+    to: CGRect(x: box.minX, y: 0, width: box.width, height: box.minY))
+  else { return nil }
+  var hash = SHA256()
+  hash.update(data: Data(input))
+  hash.update(data: Data(Gray(transcript).bytes))
+  return Data(hash.finalize()).base64EncodedString()
+}
+
 @main struct NativeReader {
   static func main() async {
     _ = NSScreen.screens.count
     let data = FileHandle.standardInput.readDataToEndOfFile()
     let args = CommandLine.arguments
+    if args.count == 2, args[1] == "--warmup" {
+      if (try? warmVision()) == true { print("true") }
+      return
+    }
     if args.count == 2, args[1] == "--identify" {
       guard CGPreflightScreenCaptureAccess(),
         let title = try? JSONDecoder().decode(String.self, from: data), !title.isEmpty,
@@ -374,10 +410,16 @@ func window(_ title: String) async throws -> SCWindow? {
       let start = app.launchDate, start.timeIntervalSince1970 <= r.stamp + 0.001,
       let first = try? await window(r.title), first.owningApplication?.processID == r.pid,
       let image = try? await capture(first),
-      let key = fingerprint(image), let text = try? await readFrame(image, r),
+      let key = fingerprint(image), let signature = frameSignature(image, key)
+    else { return }
+    if signature == r.known {
+      print(#"{"unchanged":true}"#)
+      return
+    }
+    guard let text = try? await readFrame(image, r),
       !app.isTerminated, let last = try? await window(r.title), first.windowID == last.windowID,
       let current = try? await capture(last), fingerprint(current) == key,
-      let result = try? JSONEncoder().encode(text)
+      let result = try? JSONEncoder().encode(["text": text, "signature": signature])
     else { return }
     FileHandle.standardOutput.write(result)
   }
