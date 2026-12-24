@@ -1021,6 +1021,10 @@ dialog:is(.ie-discard,.canvas-confirm-dialog) {
 .image-editor :where(.ie-stage,.ie-dock,.ie-discard) button:where(:not(#composer *)):is(:hover:not(:disabled),[aria-pressed=true]) {background:#444;color:white}
 .ie-stage {position:relative;flex:1;width:100%;min-height:100px;display:grid;place-items:center;margin-bottom:clamp(14px,4.72dvh,37px)}
 .ie-stage:focus {outline:none}
+.image-editor.is-closing :is(.ie-dock,.ie-stage > :not(.ie-sheet),.ie-sheet > :not(canvas,.ie-animated-original)) {
+  opacity:0;transition:opacity 130ms ease-out;
+}
+.image-editor.is-closing .ie-sheet.is-expanding {outline:none;background:none}
 .ie-sheet {position:relative;min-width:0;min-height:0;overflow:hidden;border-radius:10px;background:repeating-conic-gradient(#353535 0 25%,#424242 0 50%) 0 0 / 16px 16px}
 .ie-sheet canvas,.ie-pins {display:block;width:100%;height:100%}
 .ie-sheet canvas {touch-action:none}
@@ -1183,8 +1187,8 @@ dialog.image-viewer {
   overflow:clip;overscroll-behavior:none;touch-action:none;user-select:none;
 }
 .image-viewer::backdrop {background:transparent;-webkit-backdrop-filter:none;backdrop-filter:none}
-.image-viewer .viewer-depth {
-  position:absolute;inset:0;pointer-events:none;
+.image-viewer .viewer-depth {position:absolute;inset:0;pointer-events:none}
+.image-editor::backdrop,.image-viewer .viewer-depth {
   -webkit-backdrop-filter:blur(22px);backdrop-filter:blur(22px);
 }
 .image-viewer img {
@@ -1293,6 +1297,7 @@ dialog.compare-dialog {width:96vw;height:91dvh}
 .image-editor .ie-comment button {flex:none;display:grid;place-items:center;width:26px;height:26px;padding:0;border-radius:50%;font-size:16px;line-height:1}
 .image-editor .ie-comment [data-delete-note] {width:auto;padding:0 7px;border-radius:14px;font-size:11px}
 .ie-status:empty {display:none}
+.ie-status.is-opening {position:absolute;bottom:2px;line-height:12px;pointer-events:none}
 
 .selection-box {position:absolute;z-index:3;pointer-events:none;border:1px solid #7498ff;background:rgb(96 139 255 / 14%)}
 

@@ -113,6 +113,54 @@ try{
   await page.waitForFunction(()=>!document.querySelector('#world').style.willChange);
   assert.deepEqual(await paths(),moved);
   console.log('PASS overview wheel, pinch reversal, anchor, label reuse, selected wire and layer release');
+  const editor=page.locator('.image-editor'),surface=editor.locator('.ie-sheet canvas');
+  const crop=editor.locator('[data-tool=crop]');
+  const closeEditor=async()=>{await page.keyboard.press('Escape');await editor.waitFor({state:'detached'});};
+  const smallImage=card.locator('.pic > img');
+  await smallImage.evaluate(img=>img.decode());
+  let probes=0;
+  const countProbes=r=>{if(r.url().endsWith('/api/expansion-preview'))probes++;};
+  page.on('request',countProbes);
+  await page.emulateMedia({reducedMotion:'reduce'});
+  await smallImage.dblclick();
+  await editor.locator('[data-tool=crop]:enabled').waitFor();
+  assert.equal(await surface.evaluate(c=>c.parentElement.getAnimations().length),0);
+  assert.equal(probes,0,'loaded small originals do not need a Python preview probe');
+  assert.equal(await surface.evaluate(c=>c.width),await smallImage.evaluate(img=>img.naturalWidth));
+  page.off('request',countProbes);
+  await closeEditor();
+  await page.emulateMedia({reducedMotion:'no-preference'});
+  // Interrupt the entry and inspect the return before letting the dialog close.
+  const thumbStart=await smallImage.boundingBox();
+  await smallImage.dblclick();
+  const interrupted=await surface.evaluate(c=>{
+    const sheet=c.parentElement,dialog=c.closest('dialog');
+    const [entry]=sheet.getAnimations();
+    entry.pause();entry.currentTime=100;
+    const bounds=()=>{
+      const {x,y,width,height}=sheet.getBoundingClientRect();
+      return {x,y,width,height};
+    };
+    const before=bounds();
+    dialog.dispatchEvent(new Event('cancel',{cancelable:true}));
+    const [exit]=sheet.getAnimations();
+    exit.pause();exit.currentTime=0;
+    const start=bounds(),duration=exit.effect.getTiming().duration;
+    exit.currentTime=140;
+    const mid=bounds();
+    exit.currentTime=duration-1;
+    const end=bounds();
+    exit.finish();
+    return {before,start,mid,end,duration};
+  });
+  assert.equal(interrupted.duration,280);
+  for(const key of ['x','y','width','height']){
+    assert.ok(Math.abs(interrupted.before[key]-interrupted.start[key])<1,key);
+    assert.ok(Math.abs(thumbStart[key]-interrupted.end[key])<1,key);
+  }
+  assert.ok(interrupted.start.width>interrupted.mid.width&&interrupted.mid.width>interrupted.end.width);
+  await editor.waitFor({state:'detached'});
+  assert.ok(await smallImage.isVisible());
   // Two large originals (one upload and one history file) plus a distant
   // copy test both image routes without using any real projects or threads.
   const bytes=Buffer.from(await page.evaluate(()=>{
@@ -155,6 +203,49 @@ try{
   const scaled=process.platform==='darwin'?768:4096;
   await loaded(0,4096);await loaded(1,scaled);
   assert.equal(await pictures.nth(2).getAttribute('src'),null);
+  // Keep the preview service pending until we have inspected the first frame.
+  const held=Promise.withResolvers();
+  await page.route('**/api/expansion-preview',r=>held.resolve(r),{times:1});
+  const thumbBox=await pictures.nth(1).boundingBox();
+  await pictures.nth(1).dblclick();
+  await surface.waitFor();
+  const route=await held.promise;
+  const pixels=()=>surface.evaluate(c=>{
+    const ctx=c.getContext('2d');
+    return [ctx.getImageData(1,1,1,1).data[3],...ctx.getImageData(c.width/2,c.height/2,1,1).data];
+  });
+  assert.equal(await crop.isDisabled(),true);
+  assert.deepEqual(await pixels(),[0,4,103,186,255]);
+  const motion=await surface.evaluate(c=>{
+    const sheet=c.parentElement,[entry]=sheet.getAnimations();
+    const frame=t=>{
+      entry.currentTime=t;
+      const {x,y,width,height}=sheet.getBoundingClientRect();
+      return {x,y,width,height};
+    };
+    entry.pause();
+    const start=frame(0),mid=frame(120);
+    entry.finish();
+    return {start,mid,duration:entry.effect.getTiming().duration};
+  });
+  assert.equal(motion.duration,380);
+  for(const key of ['x','y','width','height'])assert.ok(Math.abs(thumbBox[key]-motion.start[key])<1,key);
+  const openingBox=await surface.boundingBox();
+  assert.ok(motion.start.width<motion.mid.width&&motion.mid.width<openingBox.width);
+  await route.continue();
+  await editor.locator('[data-tool=crop]:enabled').waitFor();
+  await frame();
+  assert.deepEqual(await surface.boundingBox(),openingBox);
+  assert.equal(await surface.evaluate(c=>c.parentElement.getAnimations().length),0);
+  await crop.click();
+  await editor.locator('.crop-area').waitFor();
+  assert.deepEqual(await surface.evaluate(c=>[c.width,c.height]),[4096,2304]);
+  assert.deepEqual(await pixels(),[0,4,103,186,255]);
+  await page.keyboard.press('Escape');
+  await closeEditor();
+  assert.ok(await pictures.nth(1).isVisible());
+  await mouse.click(910,450);
+  console.log('PASS instant image editor, stable size, transparency and full-resolution crop');
   const heights=()=>pictures.evaluateAll(els=>els.map(el=>el.offsetHeight));
   const initial=await heights();
   assert.ok(initial[0]>0&&initial.every(h=>h===initial[0]));
@@ -170,7 +261,8 @@ try{
   const editorRequest=page.waitForRequest('**/api/expansion-preview');
   await page.locator('[data-edit-image]').first().click();
   assert.equal((await editorRequest).postDataJSON().key,asset.key);
-  await page.waitForFunction(()=>document.querySelector('.ie-sheet canvas')?.width>=2048);
+  await editor.locator('[data-tool=crop]:enabled').waitFor();
+  assert.ok(await surface.evaluate(c=>c.width>=2048));
   await page.keyboard.press('Escape');
   await page.locator('.image-editor').waitFor({state:'detached'});
   await page.locator('#modalReference').click();

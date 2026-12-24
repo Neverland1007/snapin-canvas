@@ -158,7 +158,12 @@ try{
   await settlePreview();
   assert.equal(await viewer.innerText(),'');
   assert.equal(await viewer.locator('button,header,footer').count(),0);
-  assert.equal(await viewer.locator('.viewer-depth').evaluate(el=>getComputedStyle(el).backdropFilter),'blur(22px)');
+  const backdrop=(el,pseudo)=>{
+    const style=getComputedStyle(el,pseudo);
+    return [style.backgroundColor,style.backdropFilter];
+  };
+  const previewBackdrop=await viewer.locator('.viewer-depth').evaluate(backdrop);
+  assert.deepEqual(previewBackdrop,['rgba(0, 0, 0, 0.75)','blur(22px)']);
   assert.equal(await photo.evaluate(el=>getComputedStyle(el).filter),'none');
   const thumb=dropped.locator('.pic > img');
   assert.equal(await thumb.evaluate(el=>el.style.visibility),'hidden');
@@ -250,7 +255,16 @@ try{
   await viewer.waitFor({state:'detached'});
   await page.emulateMedia({reducedMotion:'no-preference'});
   await dropped.locator('[data-detail]').click();
-  await page.locator('#modal.image-preview-detail').waitFor();
+  const detail=page.locator('#modal.image-preview-detail');
+  await detail.waitFor();
+  assert.equal((await detail.evaluate(backdrop,'::backdrop'))[1],'blur(3px)');
+  await detail.locator('[data-edit-image]').first().click();
+  const editor=page.locator('dialog.image-editor');
+  await editor.waitFor();
+  assert.deepEqual(await editor.evaluate(backdrop,'::backdrop'),previewBackdrop);
+  assert.equal(await detail.evaluate(el=>getComputedStyle(el,'::backdrop').display),'none');
+  await page.keyboard.press('Escape');
+  await editor.waitFor({state:'detached'});
   await page.keyboard.press('Escape');
   await page.locator('#viewport').focus();
   console.log('PASS Space original image, wheel zoom, drag, Escape, reset and separate details');

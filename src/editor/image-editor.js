@@ -1,3 +1,5 @@
+import {imageEntryFrame,imageEntryTiming,imageExitStart,imageExitTiming} from './media-tools.js';
+
 const tools=[['draw','标注'],['comment','评论'],['cutout','抠图'],['erase','擦除'],['crop','裁剪'],['expand','扩图'],['upscale','高清化'],['angle','多角度']];
 const markModes=new Set(['pointer','draw','label','shape','erase']);
 const defaultMarkColor='#df2828';
@@ -244,7 +246,7 @@ function mountComparison(stage){
   };
 }
 
-export function openImageEditor({asset,title,comments=[],cutout,saveCopy,upscale,mountChoice,mountComposer,loadImage,loadPreview,sendEdits}){
+export function openImageEditor({asset,title,openingImage,sourceImage=()=>openingImage,sourceSize,comments=[],cutout,saveCopy,upscale,mountChoice,mountComposer,loadImage,loadPreview,sendEdits}){
   if(document.querySelector('.image-editor'))return;
   const dialog=document.createElement('dialog');
   dialog.className='image-editor';dialog.setAttribute('aria-label','图片编辑 · '+title);
@@ -462,12 +464,14 @@ export function openImageEditor({asset,title,comments=[],cutout,saveCopy,upscale
     el('[data-mark=redo]').disabled=busy||!undone.length;
     if(ready)canvas.setAttribute('aria-label','可编辑图片，'+canvas.width+' × '+canvas.height+' px');
   }
+  let openingSize;
   function fit(){
-    if(!ready)return;
+    if(!ready&&!openingSize)return;
     if(compared){comparison.fit();return;}
     if(mode==='expand'){expansion.paint();return;}
-    const ratio=Math.min(stage.clientWidth/canvas.width,stage.clientHeight/canvas.height,1);
-    sheet.style.width=canvas.width*ratio+'px';sheet.style.height=canvas.height*ratio+'px';
+    const {width,height}=ready?canvas:openingSize;
+    const ratio=Math.min(stage.clientWidth/width,stage.clientHeight/height,1);
+    sheet.style.width=width*ratio+'px';sheet.style.height=height*ratio+'px';
     if(toolbarX||toolbarY)moveToolbar(0,0);
     positionComment();
     if(labelPoint)positionLabel();
@@ -773,6 +777,7 @@ export function openImageEditor({asset,title,comments=[],cutout,saveCopy,upscale
   };
   for(const b of dialog.querySelectorAll('[data-tool]'))b.onclick=async()=>{
     if(stroke)return;
+    entry?.cancel();
     if(proxyInfo&&!['expand','upscale','angle'].includes(b.dataset.tool)){
       busy=true;controls();setStatus('正在读取原尺寸图片…');
       const previous=original.src;
@@ -872,13 +877,14 @@ export function openImageEditor({asset,title,comments=[],cutout,saveCopy,upscale
     catch(e){busy=false;controls();setStatus(e.message);}
   }
   const discard=el('.ie-discard');
-  discard.onclose=()=>{if(discard.returnValue==='discard')dialog.close();};
+  let closing=false;
+  discard.onclose=()=>{if(discard.returnValue==='discard')returnToSource();};
   function close(){
-    if(ready&&busy)return;
+    if(closing||ready&&busy)return;
     if(mode==='upscale'){exitUpscale();return;}
     if(ops.length||dirtyComment||labelInput.value.trim()){
       discard.returnValue='';discard.showModal();
-    }else dialog.close();
+    }else returnToSource();
   }
   const isBackdrop=target=>target===dialog||target===stage||target===dock;
   let backdropPress=null;
@@ -893,6 +899,7 @@ export function openImageEditor({asset,title,comments=[],cutout,saveCopy,upscale
   });
   dialog.oncancel=e=>{
     e.preventDefault();
+    if(closing)return;
     if(!markPalette.hidden)closeMarkPalette(true);
     else if(labelPoint)finishLabel(false);
     else if(draft)finishNote(false,true);
@@ -911,27 +918,96 @@ export function openImageEditor({asset,title,comments=[],cutout,saveCopy,upscale
     }
   });
   const observer=new ResizeObserver(fit);observer.observe(stage);
-  let sourceURL;
+  let sourceURL,entry;
+  const visibility=openingImage?.style.visibility;
+  function revealImage(){
+    if(matchMedia('(prefers-reduced-motion: reduce)').matches)return;
+    const {left,top,width,height}=sheet.getBoundingClientRect();
+    const start=imageEntryFrame(openingImage,width,height,left+width/2,top+height/2);
+    if(start.transform)openingImage.style.visibility='hidden';
+    else Object.assign(start,{opacity:.8,transform:'scale(.96)'});
+    // Animate the sheet once, independent of when replay() replaces the pixels.
+    entry=sheet.animate([start,start.clipPath?{clipPath:'inset(0px)'}:{}],imageEntryTiming);
+  }
+  function clearEntry(){
+    entry?.cancel();
+    if(openingImage)openingImage.style.visibility=visibility;
+  }
+  async function returnToSource(){
+    if(closing||!dialog.open)return;
+    closing=true;
+    clearTimeout(loadingTimer);
+    observer.disconnect();
+    const thumb=sourceImage();
+    const previousVisibility=thumb?.style.visibility;
+    try{
+      if(sheet.hidden||matchMedia('(prefers-reduced-motion: reduce)').matches)return;
+      // In expand mode only the original image, not its extension frame, travels back.
+      const target=mode==='expand'?canvas:sheet;
+      const from=imageExitStart(target);
+      entry?.cancel();
+      const {left,top,width,height}=target.getBoundingClientRect();
+      const end=imageEntryFrame(thumb,width,height,left+width/2,top+height/2);
+      if(end.transform)thumb.style.visibility='hidden';
+      dialog.inert=true;
+      dialog.classList.add('is-closing');
+      const shrink=target.animate([from,{...from,opacity:1,...end}],imageExitTiming);
+      const dim=dialog.animate([{opacity:1},{opacity:0}],{...imageExitTiming,pseudoElement:'::backdrop'});
+      await Promise.allSettled([shrink.finished,dim.finished]);
+    }finally{
+      if(thumb)thumb.style.visibility=previousVisibility;
+      clearEntry();
+      dialog.close();
+    }
+  }
   dialog.onclose=()=>{
+    clearEntry();clearTimeout(loadingTimer);
     processing?.abort();
     if(sourceURL)URL.revokeObjectURL(sourceURL);
     observer.disconnect();composer.dispose();dialog.remove();canvas.width=canvas.height=1;ops.length=undone.length=0;
   };
-  dialog.showModal();controls();setStatus('正在打开图片…');
+  // Match the server's preview limit. Never infer the original size from a thumbnail.
+  const previewEdge=2048;
+  const needsPreview=loadImage||asset.previewUrl||!sourceSize||Math.max(sourceSize.width,sourceSize.height)>previewEdge;
+  function previewSize(width,height){
+    const ratio=Math.min(1,previewEdge/Math.max(width,height));
+    return {width:Math.max(1,Math.round(width*ratio)),height:Math.max(1,Math.round(height*ratio))};
+  }
+  dialog.showModal();controls();
+  if(openingImage){
+    // Paint only while locked. replay() resets the bitmap before editing or export.
+    const bitmap=previewSize(openingImage.naturalWidth,openingImage.naturalHeight);
+    canvas.width=bitmap.width;canvas.height=bitmap.height;
+    ctx.drawImage(openingImage,0,0,canvas.width,canvas.height);
+    openingSize=sourceSize?previewSize(sourceSize.width,sourceSize.height):bitmap;
+    fit();revealImage();
+  }else sheet.hidden=true;
+  const loadingTimer=setTimeout(()=>{
+    status.classList.add('is-opening');setStatus('正在打开图片…');
+  },700);
+  function finishOpening(){
+    clearTimeout(loadingTimer);status.classList.remove('is-opening');
+    openingSize=null;sheet.hidden=false;
+  }
   async function decodeOriginal(){
     if(loadImage){
       const blob=await loadImage();
-      if(!dialog.open)return;
+      if(closing||!dialog.open)return;
       sourceURL=URL.createObjectURL(blob);
     }
-    const info=loadPreview?await loadPreview().catch(()=>null):null;
-    if(!dialog.open)return;
+    const info=needsPreview&&loadPreview?await loadPreview().catch(()=>null):null;
+    if(closing||!dialog.open)return;
     if(info?.preview&&(!animatedGif||!validSize(info.width,info.height)))proxyInfo=info;
     original.src=proxyInfo?.preview.url||sourceURL||asset.url;
     await original.decode();
-    if(!dialog.open)return;
+    if(closing||!dialog.open)return;
     if(!validSize(original.naturalWidth,original.naturalHeight))throw Error('未能建立大图预览，请检查本机图片服务。');
-    ready=true;busy=false;setStatus('');replay();
+    finishOpening();ready=true;busy=false;setStatus('');replay();
+    if(!openingImage)revealImage();
   }
-  void decodeOriginal().catch(()=>{if(dialog.open)setStatus('无法打开此图，请检查原图是否可读且尺寸在编辑范围内。');});
+  void decodeOriginal().catch(()=>{
+    if(closing||!dialog.open)return;
+    clearEntry();finishOpening();sheet.hidden=true;
+    setStatus('无法打开此图，请检查原图是否可读且尺寸在编辑范围内。');
+  });
 }

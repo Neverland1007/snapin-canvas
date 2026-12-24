@@ -3543,7 +3543,7 @@ function mountImageComposer(session,{dialog,host,close,submit,onInput}){
     }
   };
 }
-function editImage(id,index=0){
+function editImage(id,index=0,detailImage){
   if(imageComposer)return;
   const hit=findNode(id),pin=normalizePin(hit?.node.pin);
   const linked=pin?.type==='image'&&pin.url;
@@ -3564,7 +3564,22 @@ function editImage(id,index=0){
     if(!response.ok)throw Error('原图读取失败。');
     return storedOriginal=await uploadFile(await response.blob());
   };
-  openImageEditor({asset,title,mountChoice,comments:asset.comments||[],
+  // The detail viewer can be on a different asset than the node's cover.
+  function imageSource(){
+    const image=detailImage||nodeElement(id)?.querySelector('.pic > img,.pin-media img');
+    const src=image?.getAttribute('src');
+    if(!src)return {};
+    const preview=image.dataset.boardSrc===asset.url&&src===image.dataset.boardPreview;
+    if(!preview&&src!==asset.url&&src!==asset.previewUrl&&!(linked&&src===pin.poster))return {};
+    return {image,preview};
+  }
+  const {image,preview}=imageSource();
+  const openingImage=image?.complete&&image.naturalWidth?image:null;
+  const sourceSize=preview?boardImageSizes.get(asset.url):
+    openingImage&&image.getAttribute('src')===asset.url?{width:image.naturalWidth,height:image.naturalHeight}:null;
+  openImageEditor({asset,title,openingImage,sourceSize,mountChoice,comments:asset.comments||[],
+    // The board may have replaced the card while the editor was open.
+    sourceImage:()=>imageSource().image,
     mountComposer:options=>mountImageComposer(session,options),
     loadPreview:async()=>{
       if(asset.previewUrl&&asset.width&&asset.height)return {width:asset.width,height:asset.height,preview:{url:asset.previewUrl}};
@@ -3945,7 +3960,7 @@ function detail(id){
       }).join('')+'</div></aside>':'')+
     '</div>'+(footer?'<footer class="node-actions">'+footer+'</footer>':''),'node-detail'+(hasImage?' image-preview-detail':''));
   $('dialogTitle').innerHTML=escape(code)+'<span aria-hidden="true">/</span>'+escape(role);
-  $('dialogBody').querySelectorAll('[data-edit-image]').forEach(b=>b.onclick=()=>editImage(id,Number(b.dataset.editImage)));
+  $('dialogBody').querySelectorAll('[data-edit-image]').forEach(b=>b.onclick=()=>editImage(id,Number(b.dataset.editImage),b.querySelector('img')));
   if($('modalLocate'))$('modalLocate').onclick=()=>showTranscript(l,n);
   if($('modalFork'))$('modalFork').onclick=()=>{$('modal').close();fork(id);};
   if($('modalReference'))$('modalReference').onclick=()=>{

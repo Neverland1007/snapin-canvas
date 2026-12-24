@@ -406,6 +406,35 @@ function mediaDialog(title,style=''){
   return dialog;
 }
 
+export const imageEntryTiming={duration:380,easing:'cubic-bezier(.22,.72,.18,1)'};
+
+export const imageExitTiming={duration:280,easing:'cubic-bezier(.32,0,.22,1)',fill:'forwards'};
+
+// Capture before cancelling an entry animation so an early exit can reverse in place.
+export function imageExitStart(image){
+  const style=getComputedStyle(image);
+  return {transform:style.transform,borderRadius:style.borderRadius,opacity:style.opacity,
+    clipPath:style.clipPath==='none'?'inset(0px)':style.clipPath};
+}
+
+// Fit the board image inside its card, or animate the center crop of a library thumbnail.
+export function imageEntryFrame(thumb,width,height,cx,cy){
+  const box=thumb?.getBoundingClientRect();
+  if(!box?.width||!box.height||!width||!height||box.right<=0||box.bottom<=0||box.left>=innerWidth||box.top>=innerHeight)return {opacity:0};
+  const style=getComputedStyle(thumb);
+  const cover=style.objectFit==='cover';
+  const ratio=(cover?Math.max:Math.min)(box.width/width,box.height/height);
+  const dx=box.left+box.width/2-cx,dy=box.top+box.height/2-cy;
+  const radius=parseFloat(style.borderTopLeftRadius)*box.width/thumb.offsetWidth/ratio;
+  const frame={transform:'translate('+dx+'px,'+dy+'px) scale('+ratio+')',borderRadius:radius+'px'};
+  if(cover){
+    const insetX=Math.max(0,(width-box.width/ratio)/2);
+    const insetY=Math.max(0,(height-box.height/ratio)/2);
+    frame.clipPath='inset('+insetY+'px '+insetX+'px round '+radius+'px)';
+  }
+  return frame;
+}
+
 // Space opens a temporary view. Its transform never updates the board camera.
 export function previewImage(url,title,notice,thumb){
   const dialog=document.createElement('dialog'),image=new Image(),depth=document.createElement('div');
@@ -418,25 +447,7 @@ export function previewImage(url,title,notice,thumb){
   image.referrerPolicy='no-referrer';
   let scale=1,x=0,y=0,drag=null,ready=false,closing=false;
   const visibility=thumb?.style.visibility;
-  // Board images fit inside their cards. Library thumbnails crop the original
-  // around its center, so transition the crop along with the image bounds.
-  function thumbnailFrame(){
-    const box=thumb?.getBoundingClientRect();
-    const w=dialog.clientWidth,h=dialog.clientHeight;
-    if(!box?.width||!box.height||box.right<=0||box.bottom<=0||box.left>=w||box.top>=h)return {opacity:0};
-    const style=getComputedStyle(thumb);
-    const cover=style.objectFit==='cover';
-    const ratio=(cover?Math.max:Math.min)(box.width/image.clientWidth,box.height/image.clientHeight);
-    const dx=box.left+box.width/2-w/2,dy=box.top+box.height/2-h/2;
-    const radius=parseFloat(style.borderTopLeftRadius)*box.width/thumb.offsetWidth/ratio;
-    const frame={transform:'translate('+dx+'px,'+dy+'px) scale('+ratio+')',borderRadius:radius+'px'};
-    if(cover){
-      const insetX=Math.max(0,(image.clientWidth-box.width/ratio)/2);
-      const insetY=Math.max(0,(image.clientHeight-box.height/ratio)/2);
-      frame.clipPath='inset('+insetY+'px '+insetX+'px round '+radius+'px)';
-    }
-    return frame;
-  }
+  const thumbnailFrame=()=>imageEntryFrame(thumb,image.clientWidth,image.clientHeight,dialog.clientWidth/2,dialog.clientHeight/2);
   function reveal(){
     if(closing||!dialog.open)return;
     ready=true;
@@ -445,7 +456,7 @@ export function previewImage(url,title,notice,thumb){
     if(thumb)thumb.style.visibility='hidden';
     dialog.style.opacity='1';
     if(filmReducedMotion.matches)return;
-    const timing={duration:380,easing:'cubic-bezier(.22,.72,.18,1)'};
+    const timing=imageEntryTiming;
     // The implicit end frame follows the live zoom even during the reveal.
     image.animate([start,start.clipPath?{clipPath:'inset(0px)'}:{}],timing);
     depth.animate([{opacity:0},{opacity:1}],timing);
@@ -468,13 +479,11 @@ export function previewImage(url,title,notice,thumb){
     stopZoom();
     if(!ready||filmReducedMotion.matches){cleanup();return}
     // Start at the current frame, including any in-flight opening, zoom or pan.
-    const style=getComputedStyle(image);
-    const from={transform:style.transform,borderRadius:style.borderRadius,opacity:style.opacity};
+    const from=imageExitStart(image);
     const dim=getComputedStyle(depth).opacity;
     const end=thumbnailFrame();
-    if(end.clipPath)from.clipPath=style.clipPath==='none'?'inset(0px)':style.clipPath;
     for(const motion of dialog.getAnimations({subtree:true}))motion.cancel();
-    const timing={duration:280,easing:'cubic-bezier(.32,0,.22,1)',fill:'forwards'};
+    const timing=imageExitTiming;
     const shrink=image.animate([from,{...from,opacity:1,...end}],timing);
     const clear=depth.animate([{opacity:dim},{opacity:0}],timing);
     Promise.allSettled([shrink.finished,clear.finished]).then(cleanup);
