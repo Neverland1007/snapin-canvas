@@ -199,7 +199,7 @@ const pages = new Map([
 ]);
 // Only these modules are served to browsers. Keep prior URLs for open tabs.
 const browserModules = new Set([
-  'src/frontend/team-updates.js',
+  'src/frontend/team-updates.js','src/frontend/update-motion.js',
   'src/frontend/app.js', 'src/frontend/projects.js', 'src/frontend/prompt-library.js','src/frontend/sunburst.js',
   'src/components/plug-connect.js', 'src/components/composer-tools.js', 'src/components/skill-picker.js',
   'src/components/file-types.mjs', 'src/components/prompt-data.mjs', 'src/components/project-cover.mjs', 'src/components/project-assets.mjs',

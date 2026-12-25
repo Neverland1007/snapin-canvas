@@ -19,110 +19,155 @@ header {height:var(--board-header-height);padding:0 38px 0 24px;display:flex;ali
   background:url("assets/update-new.svg") no-repeat;
 }
 #boardUpdate {
-  width:min(416px,calc(100vw - 28px));max-height:calc(100dvh - 28px);padding:0;overflow:auto;
+  width:min(416px,calc(100vw - 28px));height:536px;max-height:calc(100dvh - 28px);padding:0;overflow:hidden;
   border:0;border-radius:29px;color:#f7f9fd;background:linear-gradient(black 38%,#050609 96%);
   font:14px/1.5 -apple-system,BlinkMacSystemFont,"PingFang SC",system-ui,sans-serif;text-align:center;
   box-shadow:0 24px 60px #0006,0 0 100px -30px #0008,0 4px 12px #0003;color-scheme:dark;
   --scroll-track:#08090a;--scroll-thumb:#414248;overscroll-behavior:contain;
 }
+#boardUpdate[open],#updateSummary,#updateDetails,#boardUpdate .update-body{display:flex;flex-direction:column}
+#boardUpdate[data-many]{height:628px}
 #boardUpdate::backdrop{background:#060709ae;backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px)}
 #boardUpdate::after{content:"";position:absolute;inset:0;border-radius:inherit;border:1px solid #ffffff23;pointer-events:none}
-#boardUpdate .update-sky{position:relative;aspect-ratio:416/216;mask-image:linear-gradient(#000 63%,#000e 72%,#0006 81%,#0001 89%,transparent 92%)}
-#updateOrbit,#updateOrbit canvas{position:absolute;inset:0;width:100%;height:100%;display:block}
-#boardUpdate[open] #updateOrbit {background:center/cover no-repeat url(assets/update-orbit.webp)}
+#updateSummary,#updateDetails{flex:1;min-height:0}
+#boardUpdate .update-sky{
+  position:relative;aspect-ratio:416/216;flex:none;overflow:hidden;
+  mask-image:linear-gradient(#000 63%,#000e 72%,#0006 81%,#0001 89%,transparent 92%);
+}
+#updateField,#updateOrbit,#updateOrbit canvas{position:absolute;inset:0;width:100%;height:100%;display:block}
+#boardUpdate[open] #updateOrbit{background:center/cover no-repeat url(assets/update-orbit.webp)}
 #updateOrbit canvas{touch-action:none;cursor:grab}
 #updateOrbit canvas:active{cursor:grabbing}
-#boardUpdate[open] .update-sky span {
-  position:absolute;left:50%;top:42%;width:23.08%;aspect-ratio:1;translate:-50% -50%;pointer-events:none;
-  filter:drop-shadow(0 0 0 white) drop-shadow(0 2px 6px #080a10db) drop-shadow(0 5px 15px #0009);
+#updateMark{
+  position:absolute;left:50%;top:42.22%;width:23.08%;aspect-ratio:1;translate:-50% -50%;pointer-events:none;
+  filter:drop-shadow(0 2px 6px #080a10db) drop-shadow(0 5px 15px #0009);
 }
-#boardUpdate[open] .update-sky span::after {
+#updateMark svg{display:block;width:100%;height:100%}
+#boardUpdate[open] #updateMark:has(svg[hidden])::after{
   content:"";display:block;height:100%;mask:url(assets/project-logo-still.svg) center/contain no-repeat;mask-mode:luminance;
-  background:linear-gradient(135deg,#f0f5ff,#c4cbdb 25%,#fff 45%,#b8bfcd 70%,#eef3ff);background-size:190% 190%;
+  background:linear-gradient(135deg,#f0f5ff,#c4cbdb 25%,#fff 45%,#b8bfcd 70%,#eef3ff);
 }
-#updateClose{
+#updateClose,#updateBack{
   position:absolute;right:17px;top:17px;width:30px;height:30px;border:1px solid #fff2;border-radius:50%;
   background:#363a4238;display:grid;place-items:center;backdrop-filter:blur(12px);padding:0;
 }
 #updateClose img{filter:brightness(2)}
-#updateClose:hover:enabled{background:#353b46a6}
-#boardUpdate .update-body{position:relative;display:flex;flex-direction:column;margin-top:-4.55%;padding:0 7.69% 21px;min-height:339px}
+#updateBack{left:17px;right:auto;font-size:18px;line-height:1}
+#updateClose:hover:enabled,#updateBack:hover{background:#353b46a6}
+#boardUpdate .update-body{position:relative;margin-top:-4.55%;padding:0 7.69% 16px;min-height:0;flex:1}
 #updateTitle{font-size:26px;font-weight:600;line-height:40px;margin:0;letter-spacing:-.5px}
 #boardUpdate[data-release] #updateTitle{
   font-size:clamp(28px,8vw,34px);letter-spacing:-1.58px;font-weight:590;
   background:linear-gradient(140deg,#fff 12%,#e0e4ed 37%,#fff 49%,#e0e4ed 58%,#fff 74%);
-  background-clip:text;color:transparent;
+  background-size:230% 100%;background-clip:text;color:transparent;
 }
-#updateVersion,#updateMessage{margin:10px 0 0;color:#a6adb9;overflow-wrap:anywhere}
-#updateVersion{line-height:18px;font-variant-numeric:tabular-nums;white-space:pre-wrap}
+#updateVersion{margin:10px 0 0;color:#a6adb9;overflow-wrap:anywhere;line-height:18px;font-variant-numeric:tabular-nums;white-space:pre-wrap}
 #updateVersion strong{font-weight:550;color:#e6e8eb}
+#updateNotes,#updateList{overflow-wrap:anywhere;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;text-align:left}
 #updateNotes{
-  text-align:left;margin:22px 0 0;padding:2px 0 2px 6%;list-style:none;
-  font-size:15px;line-height:22px;color:#e2e5eb;display:grid;gap:16px;
-  overflow-wrap:anywhere;max-height:clamp(90px,24dvh,200px);overflow:auto;overscroll-behavior:contain;
+  margin:22px 0 0;padding:2px 0 2px 6%;list-style:none;display:flex;flex-direction:column;gap:16px;
+  font-size:15px;line-height:22px;color:#e2e5eb;min-height:0;
 }
-#updateNotes li{display:flex;gap:15px;align-items:flex-start}
+#updateNotes li{display:flex;align-items:flex-start;gap:15px;flex:none}
 #updateNotes svg{width:21px;height:21px;color:#ced4de;flex:none}
+#updateNotes li div{min-width:0}
+#updateNotes strong,#updateNotes span{display:block}
+#updateNotes strong{font-weight:530;color:#f0f2f8}
+#updateNotes span{font-size:13px;line-height:20px;margin-top:1px;color:#a3a9b4}
+#boardUpdate[data-many] #updateNotes{gap:14px;padding-left:6px}
+#boardUpdate[data-many] #updateNotes li{align-items:center}
+#boardUpdate[data-many] #updateNotes div{overflow:hidden}
+#boardUpdate[data-many] #updateNotes :is(strong,span){text-overflow:ellipsis;white-space:nowrap;overflow:hidden}
+#boardUpdate[data-many] #updateNotes div:not(:has(strong)){display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
 #updateNotes:empty,#updateMessage:empty{display:none}
-#boardUpdate #updateMessage{margin-top:14px;font-size:13px}
-#boardUpdate #updateMessage.error{color:#ffaba3}
-#updateProgress{
-  appearance:none;display:block;width:100%;height:3px;margin-top:4px;border:0;border-radius:3px;
-  background:#ffffff1a;overflow:hidden;accent-color:#cad7ed;
-}
-#updateProgress::-webkit-progress-bar{background:transparent}
-#updateProgress::-webkit-progress-value{background:linear-gradient(90deg,#788397,#f4f8ff)}
-#updateProgress::-moz-progress-bar{background:#e4ecfa}
-#boardUpdate .update-body:has(progress:not([hidden])) #updateMessage{margin-top:6px;line-height:18px;font-size:12px}
-#boardUpdate .update-body:has(progress:not([hidden])) .update-actions{padding-top:8px}
-#boardUpdate .update-actions{margin-top:auto;padding-top:24px}
+#updateMore{display:block;font-size:13px;color:#c4cde0;flex:none;height:34px;margin:auto auto 0;padding:4px 10px}
+#updateMore::after{content:"→";margin-left:7px;display:inline-block;transition:translate .2s}
+#updateMore:hover{color:white;background:transparent}
+#updateMore:hover::after{translate:3px 0}
+#updateDetails{background:linear-gradient(#15181c,#07080b 16%,#020304 90%);padding-bottom:14px}
+.update-detail-head{height:66px;display:flex;flex:none;align-items:center;justify-content:center;gap:8px;border-bottom:1px solid #ffffff12}
+#updateDetailTitle{font-size:16px;font-weight:550;margin:0}
+#updateCount,#updateList small{color:#a6afbc;font-size:13px;font-weight:400}
+#updateList{margin:0 13px 0 0;padding:0 19px 12px 32px}
+#updateList h3{margin:0;padding:20px 0 12px;font-size:15px;font-weight:570}
+#updateList small{margin-left:8px}
+#updateList ul{margin:0;padding:0 10px 16px 22px;font-size:14.5px;line-height:22px;color:#dfe2e9}
+#updateList li{padding:6px 0 7px}
+#updateList li::marker{color:#a2aab7}
+#updateList ul+h3{border-top:1px solid #ffffff1a}
+#boardUpdate .update-actions{padding:0 7.69% 21px;flex:none}
 #updateAction {
-  display:flex;gap:8px;justify-content:center;align-items:center;
-  height:50px;width:100%;border-radius:99px;color:#0c1118;font-size:16px;font-weight:550;
+  position:relative;display:grid;place-items:center;overflow:hidden;isolation:isolate;
+  height:50px;width:100%;border-radius:99px;color:#0c1118;font-size:16px;font-weight:600;letter-spacing:.3px;
   background:linear-gradient(172deg,#fff 3%,#e5e7ed);box-shadow:inset 0 1px #fff,inset 0 -1px 3px #b6c9ed9e,0 6px 30px -10px #afbcd060;
 }
-#boardUpdate[data-release] #updateAction:not(:disabled)::before{
-  content:"";width:18px;height:18px;
-  background:center/contain no-repeat url("assets/detail-download.svg");filter:brightness(0);
+#updateLabel{display:flex;align-items:center;gap:8px;z-index:1;font-variant-numeric:tabular-nums}
+#boardUpdate[data-release]:not([data-prefetch]) #updateAction:not(:disabled) #updateLabel::before{
+  content:"";width:18px;height:18px;background:center/contain no-repeat url("assets/detail-download.svg");filter:brightness(0);
 }
 #updateAction:hover:enabled{box-shadow:0 4px 32px #afbcd044}
-#updateAction:disabled{opacity:.82}
-#boardUpdate[data-installing] #updateAction{
-  background:linear-gradient(90deg,#343d4c,#536078) left/var(--progress,0%) 100% no-repeat,#191c22;
-  color:white;border:1px solid #ffffff2b;box-shadow:none;opacity:1;
+#boardUpdate:is([data-installing],[data-prefetch]) #updateAction{
+  background:rgba(175,188,208,.13);color:white;box-shadow:inset 0 0 0 1px rgba(175,188,208,.27);opacity:1;
 }
-#boardUpdate[data-installing] #updateProgress{position:absolute;clip-path:inset(50%);width:1px;height:1px}
-#boardUpdate[data-installing] #updateLater:disabled{visibility:hidden}
-#boardUpdate .update-secondary{display:flex;align-items:center;justify-content:center;margin-top:14px;min-height:26px}
+#updateAction::before,#updateAction::after{position:absolute;inset:0;pointer-events:none}
+#boardUpdate:is([data-installing],[data-prefetch]) #updateAction::before{
+  content:"";background:linear-gradient(90deg,#afbcd017,#afbcd070);border-right:1px solid #ced4de;
+  box-shadow:0 0 14px 2px #ced4de;transform-origin:left;transform:scaleX(var(--progress,0));
+}
+#updateFooter{margin-top:14px;min-height:26px;display:grid;align-items:center}
+#updateMessage{font-size:13px;line-height:20px;margin:0;color:#a6adb9;overflow-wrap:anywhere;white-space:pre-wrap}
+#updateMessage.error{color:#ffaba3}
+#boardUpdate[data-prefetch] #updateMessage{position:absolute;width:1px;height:1px;clip-path:inset(50%);overflow:hidden}
+#boardUpdate .update-secondary{display:flex;align-items:center;justify-content:center}
 #boardUpdate .update-secondary button{padding:0 16px;font-size:13px;line-height:26px;color:#a6adb9}
 #updateSkip{position:relative}
 #updateSkip::before{content:"";position:absolute;left:0;top:8px;height:11px;width:1px;background:#ffffff36}
 #boardUpdate .update-secondary button:hover:enabled{background:none;color:white}
-#boardUpdate .update-done{display:none;margin:16px auto;color:#ced4de}
+#boardUpdate[data-installing] .update-secondary:has(#updateLater:disabled),#boardUpdate[data-complete] .update-secondary{display:none}
+#boardUpdate .update-done{display:none;margin:16px auto 14px;color:#ced4de;stroke-dasharray:100}
 #boardUpdate[data-complete] .update-done{display:block}
-#boardUpdate[data-complete] .update-secondary{visibility:hidden}
+#boardUpdate[data-complete] #updateLabel::after{content:"→"}
+#boardUpdate[data-complete] #updateField{top:-11px}
+#boardUpdate[data-complete] #updateVersion{font-size:16px;color:#e6e8eb}
+#boardUpdate[data-complete] #updateFooter{visibility:hidden}
+#boardUpdate[data-complete] #updateHeading::after{display:block;margin-top:5px;color:#a6adb9;content:"画板已保存，可以继续创作了。"}
+.update-flare{position:absolute;inset:0;opacity:0;pointer-events:none;mix-blend-mode:screen;background:radial-gradient(ellipse 95% 56% at 50% 11%,#ced4de,#afbccf29 66%,transparent)}
 @media(max-width:390px){
-  #boardUpdate .update-body{padding-inline:6%}
+  #boardUpdate .update-body,#boardUpdate .update-actions{padding-inline:6%}
   #updateNotes{padding-left:0;font-size:14px}
   #updateNotes li{gap:10px}
   #boardUpdate .update-secondary button{padding-inline:12px}
 }
+@media(max-height:650px){
+  #boardUpdate[data-many] .update-sky{width:clamp(0px,calc((100dvh - 434px)*1.93),100%);align-self:center}
+  #boardUpdate[data-many] .update-body{margin-top:0}
+  #boardUpdate[data-many] #updateNotes{margin-top:10px;gap:8px}
+}
+@media(max-height:535px){
+  #boardUpdate .update-sky{display:none}
+  #boardUpdate .update-body{margin-top:0;padding-top:18px}
+  #boardUpdate #updateTitle{font-size:22px}
+}
+@media(max-height:375px){
+  #boardUpdate[open]{overflow:auto}
+  #updateSummary,#updateDetails{min-height:212px}
+}
 @media(prefers-reduced-motion:no-preference){
-  #updateAction{transition:background-size .35s linear,box-shadow .2s}
-  #updateProgress::-webkit-progress-value{transition:width .5s linear}
   #projectLogo.has-update::after{animation:update-badge-in .42s cubic-bezier(.18,1.45,.36,1)}
-  #boardUpdate[open]{animation:board-update-in .42s cubic-bezier(.2,.8,.2,1)}
-  #boardUpdate[open] .update-sky span::after{
-    mask-image:url(assets/project-logo-motion.svg);
-    animation:update-shine 2.73s ease-in-out infinite alternate;
-  }
-  #boardUpdate[open] .update-sky span{animation:update-hover 4.1s ease-in-out infinite alternate}
-  #boardUpdate[open] .update-body{animation:board-update-in .52s .1s cubic-bezier(.2,.8,.2,1) both}
-  #boardUpdate[open] .update-done{animation:update-badge-in .55s cubic-bezier(.18,1.45,.36,1)}
   @keyframes update-badge-in{from{opacity:0;transform:scale(.6)}}
-  @keyframes board-update-in{from{opacity:0;transform:translateY(15px) scale(.95)}}
-  @keyframes update-shine{from{background-position:0 0}to{background-position:100% 90%}}
-  @keyframes update-hover{from{transform:translateY(-2px)}to{transform:translateY(2px)}}
+  #updateAction{transition:scale .22s,filter .28s,box-shadow .28s}
+  #updateAction:hover:enabled{scale:1.015;filter:brightness(1.065)}
+  #updateAction:active:enabled{scale:.976}
+  #updateAction::before{transition:transform .36s linear}
+  #boardUpdate[open] #updateAction::after{
+    content:"";background:linear-gradient(112deg,transparent 34%,#fff6 50%,transparent 66%);opacity:.75;
+    transform:translateX(-115%);animation:update-sweep .905s 1.2s cubic-bezier(.333,0,.667,1) forwards;
+  }
+  #boardUpdate[open]:is([data-installing],[data-prefetch]) #updateAction::after{animation:update-download 1.81s linear infinite}
+  @keyframes update-sweep{from{transform:translateX(-115%)}to{transform:translateX(115%)}}
+  @keyframes update-download{from{transform:translateX(-115%)}to{transform:translateX(115%)}}
+  #updateDetails:not([hidden]){animation:update-sheet .4s cubic-bezier(.2,.76,.25,1)}
+  @keyframes update-sheet{from{opacity:.05;transform:translateY(25px)}}
 }
 #canvasVersion {
   position:absolute;z-index:1;top:calc(100% + 8px);left:0;padding:4px 8px;border:1px solid #404040;

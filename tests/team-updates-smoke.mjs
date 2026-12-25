@@ -158,10 +158,19 @@ try{
   assert.deepEqual(badge,['21px','9px',true]);
   await testShot('badge');
   // The outer half lies beyond the original button. It must open the same dialog.
+  await tab.emulateMedia({reducedMotion:'no-preference'});
+  // Capture at dispatch so a slow first WebGL frame cannot race the assertion.
+  await tab.evaluate(()=>document.addEventListener('click',()=>{
+    window.entryDurations=['#boardUpdate','#updateField','#updateMark','#updateHeading','#updateNotes li','#updateAction']
+      .flatMap(selector=>Array.from(document.querySelectorAll(selector),el=>
+        el.getAnimations().find(a=>a.constructor.name==='Animation')?.effect.getTiming().duration));
+  },{once:true}));
   const box=await logo.boundingBox();
   await tab.mouse.click(box.x+35,box.y+5);
+  assert.deepEqual(await tab.evaluate(()=>window.entryDurations),[770,1465,1010,950,1105,1201,1297,1300]);
   await tab.locator('#updateAction:enabled').waitFor();
   await tab.locator('#updateOrbit canvas').waitFor();
+  await tab.locator('#updateMark svg:not([hidden])').waitFor();
   assert.equal(await tab.locator('#updateTitle').innerText(),'Snapin Canvas');
   assert.match(await tab.locator('#updateVersion').innerText(),/0\.8\.0.*0\.8\.1.*MB/);
   assert.deepEqual(await tab.locator('#updateNotes li').allTextContents(),notes);
@@ -172,12 +181,23 @@ try{
   assert(await tab.locator('#boardUpdate').evaluate(el=>el.scrollWidth<=el.clientWidth));
   await testShot('narrow');
   await tab.keyboard.press('Escape');
-  envelope=signed(payload,'0.8.1',['<img onerror="bad">','更新说明'.repeat(100),...notes,...notes,...notes],key);
+  envelope=signed(payload,'0.8.1',['【新增】看图｜<img onerror="bad">','更新说明'.repeat(100),...notes,...notes,...notes],key);
   await tab.emulateMedia({reducedMotion:'reduce'});
   await clickLogo();
   assert.equal(await tab.locator('#updateOrbit canvas').count(),0);
   assert.equal(await tab.locator('#updateNotes img').count(),0);
-  assert(await tab.locator('#updateNotes').evaluate(el=>el.scrollHeight>el.clientHeight&&el.scrollWidth<=el.clientWidth));
+  assert.equal(await tab.locator('#updateNotes strong').innerText(),'看图');
+  assert.equal(await tab.locator('#updateNotes span').innerText(),'<img onerror="bad">');
+  assert.equal(await tab.locator('#updateNotes li').count(),3);
+  assert.equal(await tab.locator('#updateMore').innerText(),'查看全部 11 项更新');
+  await tab.locator('#updateMore').click();
+  assert.equal(await tab.locator('#updateList img').count(),0);
+  assert.equal(await tab.locator('#updateList li').count(),11);
+  assert.equal(await tab.locator('#updateList li').first().innerText(),'看图，<img onerror="bad">');
+  assert(await tab.locator('#updateList').evaluate(el=>el.scrollHeight>el.clientHeight&&el.scrollWidth<=el.clientWidth));
+  await testShot('notes');
+  await tab.keyboard.press('Escape');
+  assert(await tab.locator('#updateMore').evaluate(el=>el===document.activeElement));
   await tab.keyboard.press('Escape');
   envelope=valid;
   await tab.setViewportSize({width:1100,height:720});
@@ -209,6 +229,12 @@ try{
   await skip.click();
   await other.locator('#projectLogo.has-update').waitFor();
   await msg(/正在后台下载.*50%/);
+  assert.equal(await button.innerText(),'立即更新 · 50%');
+  assert(await button.isEnabled());
+  assert.equal(await button.evaluate(el=>new DOMMatrix(getComputedStyle(el,'::before').transform).a),.5);
+  await tab.emulateMedia({reducedMotion:'no-preference'});
+  assert.equal(await button.evaluate(el=>getComputedStyle(el,'::after').animationDuration),'1.81s');
+  await tab.emulateMedia({reducedMotion:'reduce'});
   await testShot('prefetch');
   await tab.locator('#updateLater').click();
   const finish=await holdDownload.promise;

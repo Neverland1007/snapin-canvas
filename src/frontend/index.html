@@ -339,23 +339,56 @@
   <p id="promptCategoryConfirmStatus" role="status" hidden></p>
 </dialog>
 <dialog id="boardUpdate" aria-labelledby="updateTitle" aria-describedby="updateVersion updateMessage">
-  <div class="update-sky" aria-hidden="true"><div id="updateOrbit"></div><span></span></div>
+  <div id="updateSummary">
+    <div class="update-sky" aria-hidden="true">
+      <div id="updateField">
+        <div id="updateOrbit"></div>
+        <div id="updateMark">
+          <svg viewBox="0 0 1080 1080" xmlns="http://www.w3.org/2000/svg" hidden>
+            <defs>
+              <linearGradient id="updateSteel" gradientUnits="userSpaceOnUse" x1="0" x2="1080" y1="20" y2="920" spreadMethod="reflect">
+                <stop stop-color="#f0f5ff"/><stop offset=".25" stop-color="#eef3ff"/><stop offset=".46" stop-color="#fff"/>
+                <stop offset=".74" stop-color="#a8adbd"/><stop offset="1" stop-color="#eef3ff"/>
+              </linearGradient>
+              <mask id="updateMask" maskUnits="userSpaceOnUse" x="0" y="0" width="1080" height="1080"></mask>
+            </defs>
+            <rect width="1080" height="1080" mask="url(#updateMask)" fill="url(#updateSteel)"/>
+          </svg>
+        </div>
+      </div>
+    </div>
+    <div class="update-body">
+      <div id="updateHeading">
+        <svg class="update-done" width="46" height="46" viewBox="0 0 56 56" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.45" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="28" cy="28" r="26" stroke-width="1.65" pathLength="100"/><path d="M16 28l8.5 8.5L41 20" pathLength="100"/>
+        </svg>
+        <h2 id="updateTitle">检查更新</h2>
+        <p id="updateVersion"></p>
+      </div>
+      <ul id="updateNotes"></ul>
+      <button type="button" id="updateMore" aria-controls="updateDetails" hidden></button>
+    </div>
+  </div>
+  <section id="updateDetails" hidden>
+    <div class="update-detail-head">
+      <button type="button" id="updateBack" aria-label="返回更新摘要">←</button>
+      <h2 id="updateDetailTitle">全部更新</h2><span id="updateCount"></span>
+    </div>
+    <div id="updateList" tabindex="0" role="region" aria-label="完整更新说明"></div>
+  </section>
   <button type="button" id="updateClose" aria-label="关闭更新"><img src="assets/settings/close.svg" width="14" height="14" alt=""></button>
-  <div class="update-body">
-    <svg class="update-done" width="44" height="44" viewBox="0 0 44 44" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="22" cy="22" r="21"/><path d="m13 22 6 6 12-12"/></svg>
-    <h2 id="updateTitle">检查更新</h2>
-    <p id="updateVersion"></p>
-    <ul id="updateNotes"></ul>
-    <p id="updateMessage" role="status"></p>
-    <progress id="updateProgress" max="100" aria-label="下载进度" hidden></progress>
-    <div class="update-actions">
-      <button type="button" id="updateAction">检查更新</button>
+  <progress id="updateProgress" class="sr" max="100" aria-label="下载进度" hidden></progress>
+  <div class="update-actions">
+    <button type="button" id="updateAction"><span id="updateLabel">检查更新</span></button>
+    <div id="updateFooter">
+      <p id="updateMessage" role="status"></p>
       <div class="update-secondary">
         <button type="button" id="updateLater">稍后提醒</button>
         <button type="button" id="updateSkip" hidden>跳过此版本</button>
       </div>
     </div>
   </div>
+  <div class="update-flare" aria-hidden="true"></div>
 </dialog>
 <div id="toast" role="status" aria-live="polite"></div>
 <script type="module" src="src/frontend/app.js"></script><script type="module" src="assets/bot-avatar.js"></script></body></html>

@@ -889,7 +889,7 @@ function buildScene(renderer: THREE.WebGLRenderer, P: BeltPlanetParams, paramsRe
 
 // The dialog owns the entire scene, including its clock and pointer captures.
 // A pre-rendered still remains underneath until the first successful draw.
-export function mountOrbit(host: HTMLElement) {
+export function mountOrbit(host: HTMLElement, started: number, sync: (angle:number,x:number,y:number)=>number) {
   const canvas = document.createElement("canvas")
   const context = canvas.getContext("webgl2", { alpha:false, antialias:false })
   if (!context || !context.getExtension("EXT_color_buffer_float")) return
@@ -898,6 +898,7 @@ export function mountOrbit(host: HTMLElement) {
   let scene: Scene | undefined
   let raf = 0, elapsed = 0, last = 0, quality = 1, slow = 0
   let x = 0, y = 0, dx = 0, dy = 0, fling = 0, extra = 0, tilt = 0
+  let travel = 0, lighting = 0
   let drag: PointerEvent | null = null
   const events = new AbortController()
   const options = { signal: events.signal }
@@ -917,7 +918,7 @@ export function mountOrbit(host: HTMLElement) {
     if (!scene || events.signal.aborted) return
     const dt = last ? Math.min(Math.max(0,now-last)/1000, .08) : 0
     last = now
-    elapsed += dt
+    elapsed = Math.max(0, now-started)/1000
     if (dt>.03 && ++slow>=30 && quality>.7) { quality *= .8; slow = 0 }
     const a = elapsed * 2*Math.PI/16.4
     x = approach(x, dx, dt, 9)
@@ -929,9 +930,17 @@ export function mountOrbit(host: HTMLElement) {
     p.tilt = preset.tilt + 1.35*Math.sin(a+.26) + 1.1*y
     p.roll = preset.roll + 2.25*Math.sin(a) + x*.65
     p.lightAngle = preset.lightAngle + 12*Math.sin(a-.23) + x*5.2
-    p.flare = .4+.32*Math.sin(2*a-.46)
+    const progress = sync(a,x,y)
+    // Keep the extra rotation when a verified download leaves the UI.
+    travel = approach(travel, Math.max(travel, progress), dt, 6)
+    lighting = approach(lighting, progress > 0 ? 1 : 0, dt, 8)
+    const k = Math.min(1,elapsed/1.12)
+    const entry = 1-k*k*(3-2*k)
+    p.size = preset.size * (1+.085*entry)
+    p.flare = .4+.32*Math.sin(2*a-.46)+.24*lighting
+    p.exposure = preset.exposure * (1+.05*lighting)
     const par: [number,number] = [.42*x+.18*Math.sin(a), .33*y+.13*Math.cos(2*a)]
-    scene.render({ time:18+elapsed*p.speed+extra, width, height, dpr, par, quality, tiltOffset:tilt })
+    scene.render({ time:18+elapsed*p.speed+extra+2.2*entry+1.8*travel, width, height, dpr, par, quality, tiltOffset:tilt })
     raf = requestAnimationFrame(frame)
   }
   try {
