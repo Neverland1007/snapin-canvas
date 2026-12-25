@@ -43,7 +43,15 @@ function enter(dialog,finished){
   }else{
     reveal($('updateHeading'),315,21);
     track($('updateVersion'),935,t=>pose(step(t,415,375),8*(1-out(t,445,490))));
-    [...$('updateNotes').children].forEach((li,i)=>reveal(li,470+i*96,14.7));
+    const notes=$('updateNotes');
+    // When the rows only just fit, their translateY can create temporary overflow.
+    // Keep real scrollbars available for content that's already too tall.
+    const fits=notes.scrollHeight<=notes.clientHeight;
+    [...notes.children].forEach((li,i)=>reveal(li,470+i*96,14.7));
+    if(fits&&notes.scrollHeight>notes.clientHeight){
+      const duration=animations.at(-1).effect.getTiming().duration;
+      animations.push(notes.animate({overflow:['clip','clip']},duration));
+    }
     if(!$('updateMore').hidden)reveal($('updateMore'),758,8);
   }
   track($('updateAction'),1300,t=>{

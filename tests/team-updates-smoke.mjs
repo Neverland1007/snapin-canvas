@@ -161,12 +161,15 @@ try{
   await tab.emulateMedia({reducedMotion:'no-preference'});
   // Capture at dispatch so a slow first WebGL frame cannot race the assertion.
   await tab.evaluate(()=>document.addEventListener('click',()=>{
+    const notes=document.querySelector('#updateNotes');
+    window.entryOverflow=notes.scrollHeight-notes.clientHeight;
     window.entryDurations=['#boardUpdate','#updateField','#updateMark','#updateHeading','#updateNotes li','#updateAction']
       .flatMap(selector=>Array.from(document.querySelectorAll(selector),el=>
         el.getAnimations().find(a=>a.constructor.name==='Animation')?.effect.getTiming().duration));
   },{once:true}));
   const box=await logo.boundingBox();
   await tab.mouse.click(box.x+35,box.y+5);
+  assert.equal(await tab.evaluate(()=>window.entryOverflow),0,'the entrance must not create a temporary scrollbar');
   assert.deepEqual(await tab.evaluate(()=>window.entryDurations),[770,1465,1010,950,1105,1201,1297,1300]);
   await tab.locator('#updateAction:enabled').waitFor();
   await tab.locator('#updateOrbit canvas').waitFor();

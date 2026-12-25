@@ -65,7 +65,8 @@ header {height:var(--board-header-height);padding:0 38px 0 24px;display:flex;ali
 #updateVersion strong{font-weight:550;color:#e6e8eb}
 #updateNotes,#updateList{overflow-wrap:anywhere;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;text-align:left}
 #updateNotes{
-  margin:22px 0 0;padding:2px 0 2px 6%;list-style:none;display:flex;flex-direction:column;gap:16px;
+  /* Let entering rows use the spare space above the fixed actions. */
+  flex:1;margin:22px 0 0;padding:2px 0 2px 6%;list-style:none;display:flex;flex-direction:column;gap:16px;
   font-size:15px;line-height:22px;color:#e2e5eb;min-height:0;
 }
 #updateNotes li{display:flex;align-items:flex-start;gap:15px;flex:none}
