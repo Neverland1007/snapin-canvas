@@ -1289,7 +1289,7 @@ const server=http.createServer(async(req,res)=>{
     if(req.method==='GET' && url.pathname==='/api/version') return json(await canvasVersion());
     if(req.method==='POST' && url.pathname.startsWith('/api/')){
       if(req.headers['x-board-token']!==token) return json({error:'请刷新页面重新连接'},403);
-      const action=url.pathname.match(/^\/api\/update-(check|skip|restore|prefetch|prepare|progress|status|apply)$/)?.[1];
+      const action=url.pathname.match(/^\/api\/update-(check|channel|skip|restore|prefetch|prepare|progress|status|apply)$/)?.[1];
       if(updates&&action){
         if(req.headers.origin!==origin)return json({error:'仅限画板内操作'},403);
         return json(await updates.handle(action,await readBody(req,4096),res));

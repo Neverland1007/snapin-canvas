@@ -2,21 +2,42 @@ name: Team release
 on:
   workflow_dispatch:
     inputs:
+      operation:
+        description: 'release 发布新版本，rollout 仅调整当前版本比例'
+        type: choice
+        options: [release, rollout]
+        default: release
+      channel:
+        description: '更新通道'
+        type: choice
+        options: [stable, beta]
+        default: stable
       version:
-        description: '团队版版本号（如 0.8.0）'
+        description: '稳定版如 0.8.0，测试版如 0.8.0-beta.1'
         required: true
         type: string
+      rollout:
+        description: '灰度百分比，0 暂停推送，100 全量'
+        type: string
+        required: true
+        default: '10'
       notes:
-        description: '更新说明，换行分隔'
+        description: '新版本必填，调整灰度时忽略'
         type: string
-        required: true
       publish:
-        description: '公开发布团队包并更新团队频道'
+        description: '确认公开发布或调整灰度，默认仅验证'
         type: boolean
         default: false
 
 permissions:
   contents: read
+
+env:
+  TEAM_OPERATION: ${{ inputs.operation }}
+  TEAM_CHANNEL: ${{ inputs.channel }}
+  TEAM_ROLLOUT: ${{ inputs.rollout }}
+  TEAM_VERSION: ${{ inputs.version }}
+  TEAM_NOTES: ${{ inputs.notes }}
 
 concurrency:
   group: team-release
@@ -36,15 +57,13 @@ jobs:
           package-manager-cache: false
       - run: npm ci --ignore-scripts
       - run: npm test
+      - run: node tests/team-release-smoke.mjs
       - run: node node_modules/playwright-core/cli.js install chromium
       - run: node tests/team-updates-smoke.mjs
       - name: Validate release inputs with an ephemeral key
-        env:
-          TEAM_VERSION: ${{ inputs.version }}
-          TEAM_NOTES: ${{ inputs.notes }}
         run: |
           node scripts/team/package.mjs --preview
-          unzip -tq dist/team/Snapin-Canvas-Team-*.zip
+          if [[ "$TEAM_OPERATION" == release ]]; then unzip -tq dist/team/Snapin-Canvas-Team-*.zip; fi
   publish:
     if: inputs.publish && github.ref == 'refs/heads/main'
     needs: verify
@@ -54,8 +73,7 @@ jobs:
       contents: write
     environment: team-release
     env:
-      TEAM_VERSION: ${{ inputs.version }}
-      TEAM_NOTES: ${{ inputs.notes }}
+      TEAM_PUBLISH: ${{ inputs.publish }}
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-node@v7
@@ -63,11 +81,13 @@ jobs:
           node-version: 24
           package-manager-cache: false
       - run: npm ci --ignore-scripts
-      - name: Sign team package
+      - name: Read both channels from one revision
+        run: bash scripts/team/publish.sh snapshot
+      - name: Sign new package or adjust current rollout
         env:
           TEAM_SIGNING_KEY: ${{ secrets.TEAM_SIGNING_KEY }}
-        run: node scripts/team/package.mjs
-      - name: Upload versioned assets, then advance team channel
+        run: node scripts/team/package.mjs --sign
+      - name: Upload any new assets and update the selected channel
         env:
           GH_TOKEN: ${{ github.token }}
-        run: bash scripts/team/publish.sh
+        run: bash scripts/team/publish.sh publish

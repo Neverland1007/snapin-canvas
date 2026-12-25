@@ -7,15 +7,20 @@ import {gzipSync} from 'node:zlib';
 import {mkdtemp,readFile,readdir,rm,writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
-import {distribution} from '../scripts/team/plugin/scripts/distribution.mjs';
-import {signed} from '../scripts/team/package.mjs';
+import {distribution,rolloutBucket} from '../scripts/team/plugin/scripts/distribution.mjs';
+import {adjustRollout,signed} from '../scripts/team/package.mjs';
 
 async function fixture(t){
   const {privateKey,publicKey}=generateKeyPairSync('ed25519');
   const root=await mkdtemp(join(tmpdir(),'canvas-prefetch-'));
-  const channel={hits:0};
+  const channel={hits:0,checks:[]};
   const feed=createServer((req,res)=>{
-    if(req.url==='/stable.json')return res.end(JSON.stringify(channel.envelope));
+    if(['/stable.json','/beta.json'].includes(req.url)){
+      channel.checks.push(req.url);
+      const body=JSON.stringify(channel.envelope);
+      if(channel.checkGate)return channel.checkGate.resolve(()=>res.end(body));
+      return res.end(body);
+    }
     assert.equal(req.url,'/team-v'+channel.version+'/canvas.gz');
     channel.hits++;
     if(channel.gate){
@@ -32,22 +37,113 @@ async function fixture(t){
     feed.closeAllConnections();feed.close();
     await rm(root,{recursive:true,force:true});
   });
-  function publish(version){
+  function publish(version,name='stable',rollout=100){
     const files=['server.mjs','src/frontend/app.js','src/frontend/team-updates.js','src/frontend/index.html','src/frontend/style.css']
       .map(name=>[name,Buffer.from('test').toString('base64')]);
     files.push(['package.json',Buffer.from(JSON.stringify({name:'snapin-canvas',version})).toString('base64')]);
     channel.version=version;
     channel.bytes=gzipSync(JSON.stringify(files));
-    channel.envelope=signed(channel.bytes,version,['测试版本'],privateKey);
+    channel.envelope=signed(channel.bytes,version,['测试版本'],privateKey,name,rollout);
+  }
+  function adjust(rollout){
+    channel.envelope=adjustRollout(channel.envelope,{...channel.envelope.release,key:privateKey,rollout});
   }
   publish('0.8.1');
   function launch(){
     const app=distribution(config,root);
     return {query:(action,version=channel.version)=>app.query({action,version,manual:true},'0.8.0'),
+      select:channel=>app.query({action:'channel',channel},'0.8.0'),
       take:()=>app.take(channel.version,'0.8.0')};
   }
-  return {channel,root,cache:join(root,'update.gz'),launch,publish};
+  return {channel,root,cache:join(root,'update.gz'),launch,publish,adjust};
 }
+
+test('灰度分组在重启和扩量时保持一致，暂停后缓存与待安装版本均失效',async t=>{
+  const {channel,root,launch,adjust,cache}=await fixture(t);
+  const app=launch();
+  adjust(0);
+  assert.deepEqual(await app.query('check'),{release:null,channel:'stable'});
+  assert.deepEqual(await readdir(root),[]);
+  adjust(31);
+  const first=await app.query('check');
+  const id=await readFile(join(root,'rollout-id'),'utf8');
+  const bucket=rolloutBucket(channel.envelope.release,id);
+  assert(bucket>=0&&bucket<100);
+  assert.equal(!!first.release,bucket<31);
+  const cold=launch();
+  assert.deepEqual(await cold.query('check'),first);
+  adjust(bucket);
+  assert.equal((await cold.query('check')).release,null);
+  await assert.rejects(cold.query('prefetch'),/版本已变化/);
+  await assert.rejects(cold.query('prepare'),/版本已变化/);
+  assert.equal(channel.hits,0);
+  adjust(bucket+1);
+  assert.equal((await cold.query('check')).release.version,channel.version);
+  await cold.query('prefetch');
+  await cold.query('prepare');
+  adjust(100);
+  await cold.query('authorize');
+  assert.equal(channel.hits,1);
+  adjust(0);
+  await assert.rejects(cold.query('authorize'),/版本已变化/);
+  assert.throws(cold.take,/版本已变化/);
+  await assert.rejects(readFile(cache),{code:'ENOENT'});
+  assert.deepEqual(await readdir(root),['rollout-id']);
+  assert.equal(await readFile(join(root,'rollout-id'),'utf8'),id);
+});
+
+test('本机通道持久化，隔离跳过偏好并拒绝跨通道清单和任意地址',async t=>{
+  const {channel,launch,publish}=await fixture(t);
+  const app=launch();
+  await assert.rejects(app.select('https://example.com'),/通道无效/);
+  await app.query('check');
+  await app.query('skip');
+  await app.select('beta');
+  await assert.rejects(app.query('check'),/清单无效/);
+  publish('0.9.0-beta.1','beta');
+  const cold=launch();
+  const result=await cold.query('check');
+  assert.equal(result.channel,'beta');
+  assert.equal(result.skipped,false);
+  assert.deepEqual(channel.checks,['/stable.json','/beta.json','/beta.json']);
+  await cold.query('skip');
+  await cold.select('stable');
+  await assert.rejects(cold.query('check'),/清单无效/);
+  publish('0.8.1');
+  assert.equal((await cold.query('check')).skipped,true);
+  await cold.query('restore');
+  await cold.select('beta');
+  publish('0.9.0-beta.1','beta');
+  assert.equal((await cold.query('check')).skipped,true);
+});
+
+test('切通道取消原通道预下载，迟到的旧检查不能重新启用已准备的版本',async t=>{
+  const {channel,launch,publish,root}=await fixture(t);
+  const app=launch();
+  await app.query('check');
+  channel.gate=Promise.withResolvers();
+  const aborted=assert.rejects(app.query('prefetch'));
+  await channel.gate.promise;
+  await app.select('beta');
+  await aborted;
+  channel.gate=null;
+  publish('0.9.0-beta.1','beta');
+  await app.query('check');
+  await app.query('prepare');
+  channel.checkGate=Promise.withResolvers();
+  const late=assert.rejects(app.query('check'),/通道已切换/);
+  const finish=await channel.checkGate.promise;
+  channel.checkGate=null;
+  await app.select('stable');
+  assert.throws(app.take,/版本已变化/);
+  assert.deepEqual(await readdir(root),['update-channel']);
+  publish('0.9.0');
+  await app.query('check');
+  finish();
+  await late;
+  await app.query('prepare');
+  assert.equal(app.take().version,'0.9.0');
+});
 
 test('跳过中止预下载，重启后不再拉取该版本，下一版恢复提醒',async t=>{
   const {root,channel,launch,publish}=await fixture(t);

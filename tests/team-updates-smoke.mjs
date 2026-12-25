@@ -11,14 +11,21 @@ import {join} from 'node:path';
 import {setTimeout as pause} from 'node:timers/promises';
 import {gunzipSync,gzipSync} from 'node:zlib';
 import {chromium} from 'playwright-core';
-import {build,signed} from '../scripts/team/package.mjs';
+import {adjustRollout,build,signed} from '../scripts/team/package.mjs';
 
 const home=await mkdtemp(join(tmpdir(),'team-update-smoke-'));
 const {privateKey:key}=generateKeyPairSync('ed25519');
 const data=join(home,'团队测试');
 const notes=['缩放大画板时，图片显示更流畅','支持沉浸式图片预览','优化图片编辑器的进入和返回动效'];
 let envelope,payload,server,browser,tab,upload,holdDownload,downloads=0;
+let betaFeed,betaBytes,betaChecks=0;
 const feed=createServer((req,res)=>{
+  if(req.url==='/beta.json'){
+    betaChecks++;
+    if(betaFeed)return res.end(JSON.stringify(betaFeed));
+    res.writeHead(404);return res.end();
+  }
+  if(betaFeed&&req.url==='/team-v'+betaFeed.release.version+'/canvas.gz')return res.end(betaBytes);
   if(req.url==='/stable.json')return res.end(JSON.stringify(envelope));
   if(req.url==='/team-v'+envelope.release.version+'/canvas.gz'){
     downloads++;
@@ -61,6 +68,11 @@ try{
       }
       if(broken&&item[0]==='server.mjs')item[1]=Buffer.from('process.exit(17);').toString('base64');
     }
+    if(version.includes('-beta.')){
+      betaBytes=gzipSync(JSON.stringify(files));
+      betaFeed=signed(betaBytes,version,changes,key,'beta');
+      return;
+    }
     payload=gzipSync(JSON.stringify(files));
     envelope=signed(payload,version,changes,key);
   }
@@ -83,6 +95,9 @@ try{
   });
   assert.equal((await post('update-apply',{},'bad')).status,403);
   assert.equal((await post('update-skip',{version:'0.8.1'},'bad')).status,403);
+  assert.equal((await post('update-channel',{channel:'beta'},'bad')).status,403);
+  assert.equal((await post('update-channel',{channel:'https://example.com'})).status,400);
+  assert.equal(initial.channel,'stable');
   assert.equal((await post('update-prefetch',{version:'0.8.1'},initial.token,'https://example.com')).status,403);
   assert.equal((await post('update-prepare',{},initial.token,'https://example.com')).status,403);
   assert.equal((await post('update-apply',{version:'0.8.1'})).status,400);
@@ -137,6 +152,13 @@ try{
   await tab.setViewportSize({width:355,height:590});
   assert(await tab.locator('#boardUpdate').evaluate(el=>el.scrollWidth<=el.clientWidth));
   await testShot('narrow');
+  assert.equal(betaChecks,0);
+  release('0.9.0-beta.1',false,['体验测试版通道','随时切回稳定版接收通知']);
+  await switchTo('Beta');
+  assert(await tab.locator('#boardUpdate').evaluate(el=>el.scrollWidth<=el.clientWidth));
+  await testShot('beta-narrow');
+  await switchTo('Stable');
+  betaFeed=undefined;
   await tab.keyboard.press('Escape');
   envelope=signed(payload,'0.8.1',['<img onerror="bad">','更新说明'.repeat(100),...notes,...notes,...notes],key);
   await tab.emulateMedia({reducedMotion:'reduce'});
@@ -258,15 +280,82 @@ try{
   assert.deepEqual(await saved(),before);
   assert.deepEqual(errors,[]);
   console.log('PASS broken release rolls back to the same worker, unchanged project and prompts');
+  release('0.8.2');
+  await clickLogo();
+  const pauseStable=()=>{envelope=adjustRollout(envelope,{version:'0.8.2',channel:'stable',key,rollout:0})};
+  pauseStable();
+  await button.click();
+  await msg(/此次更新已暂停/);
+  assert.equal((await state()).token,after.token);
+  assert.equal(await tab.locator('#projectLogo.has-update').count(),0);
+  assert.deepEqual(await saved(),before);
+  await testShot('paused');
+  async function switchTo(id){
+    await tab.locator('#update'+id).click();
+    await tab.locator('#update'+id+'[aria-pressed=true]:enabled').waitFor();
+    await tab.locator('#updateAction:enabled').waitFor();
+  }
+  await switchTo('Beta');
+  await msg(/暂时无法获取已验证的测试版/);
+  assert.equal((await state()).version,'0.8.1');
+  await switchTo('Stable');
+  release('0.9.0-beta.1',false,['体验测试版通道','随时切回稳定版接收通知']);
+  const observer=await browser.newPage({viewport:{width:1100,height:720}});
+  await open(observer);
+  await switchTo('Beta');
+  await observer.locator('#projectLogo.has-update').waitFor();
+  assert.equal(await tab.locator('#updateTitle').innerText(),'发现新测试版');
+  await testShot('beta');
+  await observer.locator('#projectLogo').click();
+  await observer.locator('#updateBeta[aria-pressed=true]:enabled').waitFor();
+  assert(await observer.locator('#boardUpdate').evaluate(el=>el.scrollWidth<=el.clientWidth));
+  await observer.close();
+  assert.equal((await state()).version,'0.8.1');
+  await tab.keyboard.press('Escape');
+  console.log('PASS signed pause vetoed installation before drain, offline beta recovery, explicit opt-in and cross-tab channel sync');
   await tab.close();
   const exited=once(server,'exit');
   process.kill(-server.pid,'SIGTERM');
   await exited;
   const cold=await launch();
   assert.equal(cold.version,'0.8.1');
+  assert.equal(cold.channel,'beta');
   assert.equal(cold.storageScope,initial.storageScope);
   assert.deepEqual(await saved(),before);
   console.log('PASS cold launch uses last healthy version, not the failed upgrade or bundled bootstrap');
+  tab=await browser.newPage({viewport:{width:1100,height:720}});
+  tab.on('pageerror',e=>errors.push(e.message));
+  tab.setDefaultTimeout(12000);
+  await open(tab);
+  async function installVersion(version){
+    await tab.locator('#projectLogo.has-update').click();
+    await tab.locator('#updateVersion').filter({hasText:'→ v'+version}).waitFor();
+    const loaded=tab.waitForEvent('load',{timeout:30000});
+    await tab.locator('#updateAction:enabled').click();
+    await loaded;
+    await tab.locator('#projectLogo[aria-haspopup=dialog]').waitFor();
+    assert.equal((await state()).version,version);
+    assert.equal((await current()).version,version);
+    assert.equal((await state()).storageScope,initial.storageScope);
+    assert.deepEqual((await saved()).board,before.board);
+    assert.deepEqual(await readFile(promptFile),beforePrompt);
+    assert.deepEqual(Buffer.from(await (await fetch(url+asset.url)).arrayBuffer()),image);
+  }
+  await installVersion('0.9.0-beta.1');
+  release('0.8.2');
+  await tab.locator('#projectLogo').click();
+  await switchTo('Stable');
+  await tab.locator('#updateChannelHint').filter({hasText:'不会降级'}).waitFor();
+  assert.equal(await tab.locator('#updateTitle').innerText(),'暂无可用的稳定版');
+  assert.equal((await state()).version,'0.9.0-beta.1');
+  await testShot('back-to-stable');
+  await tab.keyboard.press('Escape');
+  release('0.9.0');
+  await tab.reload();
+  await installVersion('0.9.0');
+  assert.equal((await state()).channel,'stable');
+  assert.deepEqual(errors,[]);
+  console.log('PASS beta preference persisted, beta installed, no downgrade on exit, same-core stable installed, board, asset and prompts preserved');
 }finally{
   upload?.destroy();
   await browser?.close();

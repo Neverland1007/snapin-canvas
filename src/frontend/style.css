@@ -30,6 +30,14 @@ header {height:var(--board-header-height);padding:0 38px 0 24px;display:flex;ali
 #boardUpdate h2 {font-size:21px;font-weight:550;margin:22px 0 2px}
 #boardUpdate p {margin:0;font-size:13px;color:#aaaab0;overflow-wrap:anywhere}
 #updateVersion {font-variant-numeric:tabular-nums}
+#updateChannels {margin-top:16px;font-size:13px}
+.update-channel-row {display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.update-channel-row [role=group] {display:flex;border-radius:10px;padding:3px;background:#0004}
+#boardUpdate .update-channel-row button {border-radius:8px;padding:6px 14px;font-size:13px;color:#aaaab0}
+#boardUpdate .update-channel-row button[aria-pressed=true] {background:#ffffff20;color:var(--bright)}
+#boardUpdate .update-channel-row button:enabled:hover {color:var(--bright)}
+#boardUpdate #updateChannelHint {margin-top:6px;font-size:12px}
+#boardUpdate #updateChannelHint:empty {display:none}
 #updateNotes {margin:18px 0 0;border-block:1px solid var(--rule);padding:14px 0 14px 19px;
   color:#dedee1;overflow-wrap:anywhere;max-height:32dvh;overflow-y:auto}
 #updateNotes:empty,#updateMessage:empty {display:none}

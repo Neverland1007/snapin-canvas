@@ -6,6 +6,8 @@ export function mountUpdates({api,info,save,project,waiting,notice}){
   const logo=$('projectLogo'),dialog=$('boardUpdate'),title=$('updateTitle'),message=$('updateMessage');
   const action=$('updateAction'),later=$('updateLater'),close=$('updateClose'),bar=$('updateProgress');
   const skip=$('updateSkip');
+  const stable=$('updateStable'),beta=$('updateBeta');
+  let channel=info.channel,refreshPending=false;
   const client=crypto.randomUUID();
   const call=(method,params)=>api('update-'+method,{client,...params},false);
   let release,displayed,checking=false,installing=false,scheduled=false,events,lastCheck=0,lastNotice='';
@@ -13,7 +15,13 @@ export function mountUpdates({api,info,save,project,waiting,notice}){
   function connect(){
     events?.close();
     events=new EventSource('/api/update-client?client='+client);
-    events.addEventListener('preference',()=>{void check()});
+    events.addEventListener('preference',event=>{
+      if(event.data==='stable'||event.data==='beta')channel=event.data;
+      if(checking||changing||installing){
+        refreshPending=true;
+        if(scheduled)scheduled=false;
+      }else void check();
+    });
   }
   connect();
   window.addEventListener('pagehide',()=>events.close());
@@ -23,10 +31,22 @@ export function mountUpdates({api,info,save,project,waiting,notice}){
     message.textContent=text;
   }
   function render(){
+    if(refreshPending&&!checking&&!changing&&!installing){
+      refreshPending=false;
+      queueMicrotask(()=>check(true));
+    }
+    $('updateChannels').hidden=!channel;
+    stable.disabled=beta.disabled=checking||changing||installing;
+    stable.setAttribute('aria-pressed',String(channel==='stable'));
+    beta.setAttribute('aria-pressed',String(channel==='beta'));
+    const returning=channel==='stable'&&info.version.includes('-beta.');
+    $('updateChannelHint').textContent=channel==='beta'?'测试版可能不稳定。切换通道不会自动安装。':
+      returning&&!release?'继续使用当前测试版，有稳定版可升级时会提醒你，不会降级。':'';
     logo.classList.toggle('has-update',!!release&&!skipped);
     logo.title=release&&!skipped?'发现新版本 '+release.version:'版本与更新';
     logo.setAttribute('aria-label',logo.title);
-    title.textContent=release?(skipped?'已跳过此版本':'发现新版本'):checking?'正在检查更新…':'已是最新版本';
+    title.textContent=release?(skipped?'已跳过此版本':channel==='beta'?'发现新测试版':'发现新版本'):
+      checking||changing?'正在检查更新…':returning?'暂无可用的稳定版':channel==='beta'?'暂无更新的测试版':'已是最新版本';
     $('updateVersion').textContent=release?
       'v'+info.version+'  →  v'+release.version+'　·　'+(release.size/1048576).toFixed(1)+' MB':
       '当前版本 v'+info.version;
@@ -90,6 +110,7 @@ export function mountUpdates({api,info,save,project,waiting,notice}){
     render();
     try{
       const result=await call('check',{manual});
+      if(!refreshPending&&result.channel)channel=result.channel;
       release=result.release;
       // P0 launchers omit these flags. Keep their original manual flow.
       canPrefetch=typeof result.skipped==='boolean';
@@ -107,10 +128,29 @@ export function mountUpdates({api,info,save,project,waiting,notice}){
       release=null;skipped=ready=false;
       render();
       title.textContent='暂时无法检查更新';
-      show('未能获取已验证的版本信息，请稍后重试。',true);
+      show(channel==='beta'?'暂时无法获取已验证的测试版，可稍后重试或切回稳定版。':'未能获取已验证的版本信息，请稍后重试。',true);
       action.textContent='重新检查';
     }
   }
+  async function selectChannel(next){
+    if(!channel||next===channel||checking||installing||changing)return;
+    changing=true;
+    clearTimeout(prefetchTimer);
+    render();
+    try{
+      const result=await call('channel',{channel:next});
+      channel=result.channel;
+      release=null;skipped=ready=false;
+      changing=false;
+      await check(true);
+    }catch{
+      changing=false;
+      render();
+      show('未能切换更新通道，请稍后再试。',true);
+    }
+  }
+  stable.onclick=()=>selectChannel('stable');
+  beta.onclick=()=>selectChannel('beta');
   skip.onclick=async()=>{
     if(!release||installing||checking||changing)return;
     changing=true;
@@ -214,6 +254,14 @@ export function mountUpdates({api,info,save,project,waiting,notice}){
     }catch(error){
       installing=scheduled=false;
       ready=false;
+      if(error.message?.includes('版本已变化')){
+        await check(true);
+        if(!release){
+          title.textContent='暂无可用更新';
+          show('此次更新已暂停或不再可用，当前版本已保留。');
+        }
+        return;
+      }
       render();
       show(error.message||'更新未完成，请稍后重试。',true);
       action.textContent='重试';
