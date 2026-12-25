@@ -8,56 +8,27 @@ import {dirname,join} from 'node:path';
 const unpack=promisify(gunzip);
 export const maxBytes=64*1024*1024;
 export const digest=bytes=>createHash('sha256').update(bytes).digest('hex');
-export const validVersion=v=>typeof v==='string'&&/^(0|[1-9]\d{0,7})(\.(0|[1-9]\d{0,7})){2}(-beta\.[1-9]\d{0,7})?$/.test(v);
-export const channelOf=version=>version.includes('-beta.')?'beta':'stable';
-export const validRollout=value=>Number.isInteger(value)&&value>=0&&value<=100;
+export const validVersion=v=>typeof v==='string'&&/^(0|[1-9]\d{0,7})(\.(0|[1-9]\d{0,7})){2}$/.test(v);
 export function newer(a,b){
   if(!validVersion(a)||!validVersion(b))throw Error('版本号无效');
-  const parts=v=>{
-    const [core,beta]=v.split('-beta.');
-    return [...core.split('.').map(Number),beta?Number(beta):Number.MAX_SAFE_INTEGER];
-  };
-  const right=parts(b);
-  for(const [i,part] of parts(a).entries()){
-    const diff=part-right[i];
+  const right=b.split('.');
+  for(const [i,part] of a.split('.').entries()){
+    const diff=Number(part)-Number(right[i]);
     if(diff)return diff>0;
   }
   return false;
 }
-export function manifest(envelope,key,expected){
+export function manifest(envelope,key){
   const {release,signature}=envelope;
   const pub=createPublicKey(key);
   if(pub.asymmetricKeyType!=='ed25519'||typeof signature!=='string'||
       !verify(null,Buffer.from(JSON.stringify(release)),pub,Buffer.from(signature,'base64')))
     throw Error('更新签名校验失败');
-  // Only the original, stable-only format predates signed rollout controls.
-  const legacy=release?.schema===1&&release.channel==='team'&&!('rollout' in release);
-  if(!validVersion(release?.version)||
-    (legacy?channelOf(release.version)!=='stable':
-      release.schema!==2||release.channel!==channelOf(release.version)||!validRollout(release.rollout))||
-    (expected&&expected!==channelOf(release.version))||
+  if(release?.channel!=='team'||release.schema!==1||!validVersion(release.version)||
     !Number.isSafeInteger(release.size)||release.size<1||release.size>maxBytes||
     !/^[a-f0-9]{64}$/.test(release.sha256)||!Array.isArray(release.notes)||release.notes.length>40||
     !release.notes.every(s=>typeof s==='string'&&s.length<=500))throw Error('团队更新清单无效，请检查启动器版本');
-  return legacy?{...release,channel:'stable',rollout:100}:release;
-}
-
-// The ID never leaves the installation. A release keeps its original cohort
-// as the percentage changes, while a new version gets a fresh sample.
-export function rolloutBucket(release,id){
-  return Math.floor(parseInt(digest([release.channel,release.version,id].join('\n')).slice(0,8),16)*100/2**32);
-}
-async function eligible(root,release){
-  if(release.rollout===100)return true;
-  if(release.rollout===0)return false;
-  const id=await readFile(join(root,'rollout-id'),'utf8').catch(async error=>{
-    if(error.code!=='ENOENT')throw error;
-    const value=randomUUID();
-    await atomicWrite(root,'rollout-id',value);
-    return value;
-  });
-  if(!/^[a-f0-9-]{36}$/.test(id))throw Error('无法确认本机更新分组');
-  return rolloutBucket(release,id)<release.rollout;
+  return release;
 }
 
 // No shell, symlinks, executable hooks or archive-provided permissions.
@@ -135,18 +106,7 @@ export async function download(location,limit,progress,cancel){
 }
 
 export function distribution(config,root){
-  const cache=join(root,'update.gz');
-  let selected;
-  const preference=()=>selected==='beta'?'skipped-version-beta':'skipped-version';
-  async function channel(){
-    if(!selected){
-      // A damaged preference must never keep an existing board from opening.
-      const value=await readFile(join(root,'update-channel'),'utf8').catch(error=>
-        error.code==='ENOENT'?config.bootstrap?.release.channel:'stable');
-      selected??=value==='beta'?'beta':'stable';
-    }
-    return selected;
-  }
+  const cache=join(root,'update.gz'),preference=join(root,'skipped-version');
   let checking,preparing,latest,staged,transfer,lastCheck=0,skipped,ready=false;
   // Serialize changes to the single cache slot, never the network transfer.
   // A skip or superseding release can therefore cancel a slow download.
@@ -175,64 +135,32 @@ export function distribution(config,root){
     ready=false;
     await rm(cache,{force:true}).catch(()=>{});
   }
-  async function clearStage(){
-    if(preparing)await preparing.catch(()=>{});
-    if(!staged)return;
-    const old=staged;
-    staged=null;
-    await rm(join(root,old.id),{recursive:true,force:true}).catch(()=>{});
-  }
-  async function select(value){
-    if(!['stable','beta'].includes(value))throw Error('更新通道无效');
-    if(await channel()===value)return {channel:selected};
-    if(preparing)throw Error('正在准备更新，请稍后重试');
-    await atomicWrite(root,'update-channel',value);
-    selected=value;
-    checking=latest=skipped=undefined;
-    lastCheck=0;
-    await discard();
-    await clearStage();
-    return {channel:selected};
-  }
   async function accept(release,installed){
     if(skipped===undefined){
-      skipped=await readFile(join(root,preference()),'utf8').catch(error=>{
+      skipped=await readFile(preference,'utf8').catch(error=>{
         if(error.code!=='ENOENT')throw error;
         return '';
       });
     }
-    if(!newer(release.version,installed)||!await eligible(root,release)){
-      latest=null;
-      await discard();
-      await clearStage();
-    }else{
-      if(latest?.sha256!==release.sha256||latest.version!==release.version){
-        if(transfer)await discard();
-        await clearStage();
-        ready=Boolean(await cached(release));
-      }
-      if(skipped===release.version&&!preparing)await discard();
-      latest=release;
+    if(!newer(release.version,installed)||(skipped===release.version&&!preparing))await discard();
+    else if(latest?.sha256!==release.sha256){
+      if(transfer)await discard();
+      ready=Boolean(await cached(release));
     }
+    latest=release;
     lastCheck=Date.now();
+    return release;
   }
-  async function check(manual,installed){
-    const name=await channel();
-    if(!manual&&Date.now()-lastCheck<60000&&latest&&newer(latest.version,installed))return;
-    if(checking)return checking;
-    const url=name==='stable'?config.feed:new URL('beta.json',config.feed);
-    const job=download(url,128*1024).then(bytes=>{
-      const release=manifest(JSON.parse(bytes),config.key,name);
-      return change(()=>{
-        if(checking!==job)throw Error('更新通道已切换');
-        return accept(release,installed);
-      });
+  function check(manual,installed){
+    if(!manual&&Date.now()-lastCheck<60000&&latest&&newer(latest.version,installed))return latest;
+    checking??=download(config.feed,128*1024).then(bytes=>{
+      const release=manifest(JSON.parse(bytes),config.key);
+      return change(()=>accept(release,installed));
     }).catch(error=>{
-      if(checking===job)lastCheck=0;
+      lastCheck=0;
       throw error;
-    }).finally(()=>{if(checking===job)checking=null});
-    checking=job;
-    return job;
+    }).finally(()=>{checking=null});
+    return checking;
   }
   function target(version,installed){
     if(!lastCheck||!latest||latest.version!==version||!newer(version,installed))throw Error('版本已变化，请重新检查');
@@ -273,21 +201,12 @@ export function distribution(config,root){
     return next;
   }
   return {
-    channel,
-    async query({action,manual,version,channel:value},installed){
-      if(action==='channel')return change(()=>select(value));
+    async query({action,manual,version},installed){
       if(action==='check'){
-        await check(manual,installed);
+        const release=await check(manual,installed);
         await changes;
-        return latest?{channel:selected,release:latest,...status(latest)}:{channel:selected,release:null};
-      }
-      if(action==='authorize'){
-        if(checking)await checking;
-        await check(true,installed);
-        await changes;
-        const release=target(version,installed);
-        if(preparing||!staged||staged.sha256!==release.sha256)throw Error('请先下载并验证更新');
-        return {version};
+        if(!newer(release.version,installed))return {release:null};
+        return {release,...status(release)};
       }
       if(action==='progress')return latest?status(latest):{progress:null};
       if(action==='skip'||action==='restore'){
@@ -295,17 +214,20 @@ export function distribution(config,root){
           const release=target(version,installed);
           if(preparing)throw Error('正在准备更新，请稍后重试');
           const value=action==='skip'?version:'';
-          await atomicWrite(root,preference(),value);
+          await atomicWrite(root,'skipped-version',value);
           skipped=value;
           if(skipped){
             await discard();
-            await clearStage();
+            if(staged){
+              const old=staged;
+              staged=null;
+              await rm(join(root,old.id),{recursive:true,force:true}).catch(()=>{});
+            }
           }
           return status(release);
         });
       }
       if(action!=='prefetch'&&action!=='prepare')throw Error('未知更新操作');
-      if(lastCheck&&Date.now()-lastCheck>=60000)await check(true,installed);
       const {job,release}=await change(()=>{
         const release=target(version,installed);
         if(action==='prefetch'){

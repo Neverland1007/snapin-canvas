@@ -28,23 +28,23 @@ git(){
   esac
 }
 gh(){ printf '%s\\n' "$@" >> uploads; }
-source scripts/team/publish.sh "$1"
+source scripts/team/publish.sh
 `;
-const step=name=>run('bash',['-c',simulate,'simulation',name]);
-const read=name=>JSON.parse(git('show','team-updates:'+name+'.json'));
+const publish=()=>run('bash',['-c',simulate]);
 const uploads=()=>readFile(join(cwd,'uploads'),'utf8');
-async function advance(channel,version,rollout,operation='release'){
-  Object.assign(env,{TEAM_CHANNEL:channel,TEAM_VERSION:version,TEAM_ROLLOUT:String(rollout),TEAM_OPERATION:operation});
+async function prepare(version){
+  env.TEAM_VERSION=version;
   await rm(join(cwd,'dist'),{recursive:true,force:true});
-  step('snapshot');
-  run(process.execPath,['scripts/team/package.mjs','--sign'],{
+  run(process.execPath,['scripts/team/package.mjs'],{
     TEAM_SIGNING_KEY:privateKey.export({format:'pem',type:'pkcs8'})
   });
-  step('publish');
-  const release=manifest(read(channel),pub,channel);
+}
+function verifyStable(version){
+  assert.equal(git('ls-tree','--name-only','team-updates'),'stable.json');
+  const doc=JSON.parse(git('show','team-updates:stable.json'));
+  const release=manifest(doc,pub);
   assert.equal(release.version,version);
-  assert.equal(release.rollout,rollout);
-  return release;
+  assert.deepEqual(Object.keys(release).sort(),['channel','notes','schema','sha256','size','version']);
 }
 try{
   for(const name of ['scripts/team','assets','src','server.mjs','package.json','package-lock.json',
@@ -56,33 +56,28 @@ try{
   git('add','--','scripts','assets','src','server.mjs','package.json','package-lock.json','LICENSE','SECURITY.md','THIRD_PARTY_NOTICES.md');
   git('-c','user.name=Test','-c','user.email=test@example.org','commit','-qm','test');
   env.GITHUB_SHA=git('rev-parse','HEAD');
-  Object.assign(env,{TEAM_CHANNEL:'stable',TEAM_VERSION:'0.8.1',TEAM_OPERATION:'release',TEAM_PUBLISH:'false'});
-  assert.throws(()=>step('snapshot'));
+  await prepare('0.8.1');
+  env.TEAM_PUBLISH='false';
+  assert.throws(publish);
   env.TEAM_PUBLISH='true';
   env.GITHUB_REF='refs/heads/test';
-  assert.throws(()=>step('snapshot'));
+  assert.throws(publish);
   env.GITHUB_REF='refs/heads/main';
-  assert.throws(()=>step('unknown'));
-  const stable=await advance('stable','0.8.1',10);
-  const beta=await advance('beta','0.9.0-beta.1',100);
-  assert.deepEqual(read('stable').release,stable);
+  await assert.rejects(uploads(),{code:'ENOENT'});
+  publish();
+  verifyStable('0.8.1');
+  assert.throws(publish,/版本、密钥或更新包不匹配/);
+  await prepare('0.8.2');
+  publish();
+  verifyStable('0.8.2');
   const created=await uploads();
-  assert.match(created,/--prerelease=false/);
-  assert.match(created,/--prerelease=true/);
-  for(const rollout of [0,50,100]){
-    const updated=await advance('stable','0.8.1',rollout,'rollout');
-    assert.deepEqual(updated,{...stable,rollout});
-    assert.deepEqual(read('beta').release,beta);
-  }
-  await advance('beta','0.9.0-beta.1',0,'rollout');
-  assert.equal(read('stable').release.rollout,100);
-  await assert.rejects(advance('stable','0.8.0',100,'rollout'),/只能调整/);
-  await assert.rejects(advance('beta','0.9.0-beta.1',100),/更高/);
-  await assert.rejects(advance('beta','0.9.0',10),/通道/);
+  assert.deepEqual(created.match(/^team-v.*$/gm),['team-v0.8.1','team-v0.8.2']);
+  await assert.rejects(prepare('0.9.0-beta.1'),/请提供团队版版本/);
+  verifyStable('0.8.2');
   assert.equal(await uploads(),created);
   assert.equal(git('rev-parse','HEAD'),env.GITHUB_SHA);
   assert.equal(git('diff','--cached','--name-only'),'');
-  console.log('PASS isolated release simulation, two channels, pause and expand, no new assets for rollout, invalid changes refused');
+  console.log('PASS stable releases only, explicit confirmation on main, duplicate versions and prereleases refused');
 }finally{
   await rm(cwd,{recursive:true,force:true,maxRetries:3});
 }

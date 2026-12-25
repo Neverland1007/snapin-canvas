@@ -12,7 +12,6 @@ export function teamUpdates({busy,storedProjects,storageScope,base,port,closeEve
   const version=process.env.CANVAS_TEAM_BUILD;
   if(!version||!process.send||!process.env.BOARD_INSTANCE)return null;
   const trial=JSON.parse(process.env.CANVAS_TEAM_TRIAL||'null');
-  let channel=process.env.CANVAS_TEAM_CHANNEL;
   const clients=new Map(),pending=new Map();
   let server,locked=true,drained=false,activeRequests=0,prepared,rollback;
   function listen(){
@@ -32,7 +31,7 @@ export function teamUpdates({busy,storedProjects,storageScope,base,port,closeEve
       listen();
     }
   });
-  function query(action,{manual,version,channel}){
+  function query(action,{manual,version}){
     if(!process.connected)throw Error('更新服务未连接');
     const id=randomUUID();
     return new Promise((resolve,reject)=>{
@@ -42,7 +41,7 @@ export function teamUpdates({busy,storedProjects,storageScope,base,port,closeEve
         if(reply.error)reject(Error(reply.error));
         else resolve(reply.value);
       });
-      process.send({type:'update',action,id,manual:manual===true,version,channel});
+      process.send({type:'update',action,id,manual:manual===true,version});
     });
   }
   function blocked(client){
@@ -63,7 +62,7 @@ export function teamUpdates({busy,storedProjects,storageScope,base,port,closeEve
       }
       listen();
     },
-    session:()=>({teamUpdates:true,version,channel,rollback,attempt:trial?.attempt}),
+    session:()=>({teamUpdates:true,version,rollback,attempt:trial?.attempt}),
     locked:()=>locked,
     track(res){
       // Disconnected POSTs can still be writing, while a GET may be streaming
@@ -89,12 +88,11 @@ export function teamUpdates({busy,storedProjects,storageScope,base,port,closeEve
       if(locked)throw Error('画板正在切换版本');
       if(action==='status')return {waiting:blocked(body.client)};
       if(action==='check'||action==='progress')return query(action,body);
-      if(action==='skip'||action==='restore'||action==='channel'){
+      if(action==='skip'||action==='restore'){
         const result=await query(action,body);
-        if(action==='channel')channel=result.channel;
-        if(result.skipped||action==='channel')prepared=null;
+        if(result.skipped)prepared=null;
         for(const [id,stream] of clients){
-          if(id!==body.client)stream.write('event: preference\ndata: '+(channel||'changed')+'\n\n');
+          if(id!==body.client)stream.write('event: preference\ndata: changed\n\n');
         }
         return result;
       }
@@ -111,16 +109,12 @@ export function teamUpdates({busy,storedProjects,storageScope,base,port,closeEve
       const {client,project,revision}=body;
       const waiting=blocked(client);
       if(waiting)return {waiting};
-      // A signed rollout may have been paused while waiting for other tabs
-      // or tasks. Check before locking the worker so it stays usable offline.
-      if(channel)await query('authorize',body);
       const saved=await storedProjects('read',{id:project});
       if(!saved.project||saved.project.meta.revision!==revision)throw Error('工程已变更，请先保存并重新检查');
       // Recheck synchronously after the final await. No write may slip between
       // this point and closing the listener, including a new tab's first save.
       const reason=blocked(client);
       if(reason||locked)return {waiting:reason||'正在切换版本'};
-      if(prepared!==body.version)throw Error('版本已变化，请重新检查');
       if(res.destroyed)throw Error('已取消更新');
       locked=true;
       const attempt=randomUUID();
@@ -130,7 +124,7 @@ export function teamUpdates({busy,storedProjects,storageScope,base,port,closeEve
         closeEvents();
         server.close(()=>{
           drained=true;
-          process.send({type:'drained',attempt,version:body.version,authorized:!!channel,scope:storageScope,project,revision});
+          process.send({type:'drained',attempt,version:prepared,scope:storageScope,project,revision});
         });
       });
       return {attempt};

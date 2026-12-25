@@ -58,10 +58,9 @@ function send(child,message){
   if(child.connected)child.send(message,err=>{if(err)console.error(err.message)});
 }
 async function boot(entry,trial){
-  const channel=await updates.channel();
   const child=fork(join(root,entry.id,'server.mjs'),[],{
     cwd:workspace,execArgv:[],env:{...process.env,BOARD_PORT:String(port),BOARD_INSTANCE:instance,
-      CANVAS_TEAM_BUILD:entry.version,CANVAS_TEAM_CHANNEL:channel,CANVAS_TEAM_TRIAL:trial?JSON.stringify(trial):'',
+      CANVAS_TEAM_BUILD:entry.version, CANVAS_TEAM_TRIAL:trial?JSON.stringify(trial):'',
       BOARD_WORKSPACE:workspace,BOARD_PROJECT_DIR:join(data,'工程'),BOARD_UPLOAD_DIR:join(data,'上传素材'),
       BOARD_GPT_LIBRARY:join(data,'ChatGPT 快照'),BOARD_PINTEREST_PROFILE:join(data,'Pinterest')}
   });
@@ -105,8 +104,6 @@ async function boot(entry,trial){
 async function switchBoard(previous,installed,request){
   let next,entry;
   try{
-    // Workers installed before channel support have no pre-drain check.
-    if(!request.authorized)await updates.query({action:'authorize',version:request.version},installed.version);
     entry=updates.take(request.version,installed.version);
     next=await boot(entry,request);
     await setCurrent(root,entry);
