@@ -10,6 +10,10 @@ on:
         description: '更新说明，换行分隔'
         type: string
         required: true
+      use_ubuntu:
+        description: '使用 Ubuntu 构建机（macOS 排队时备用，仍需在 Mac 验收安装）'
+        type: boolean
+        default: false
       publish:
         description: '确认向全体团队用户发布正式版，默认仅验证'
         type: boolean
@@ -24,7 +28,7 @@ concurrency:
 
 jobs:
   verify:
-    runs-on: macos-latest
+    runs-on: ${{ inputs.use_ubuntu && 'ubuntu-latest' || 'macos-latest' }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v6
@@ -49,7 +53,7 @@ jobs:
   publish:
     if: inputs.publish && github.ref == 'refs/heads/main'
     needs: verify
-    runs-on: macos-latest
+    runs-on: ${{ inputs.use_ubuntu && 'ubuntu-latest' || 'macos-latest' }}
     timeout-minutes: 10
     permissions:
       contents: write
