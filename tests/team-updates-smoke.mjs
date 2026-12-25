@@ -108,6 +108,11 @@ try{
   };
   const msg=pattern=>tab.locator('#updateMessage').filter({hasText:pattern}).waitFor();
   await open(tab);
+  const logoSize=()=>logo.locator('img').evaluate(img=>{
+    const {width,height}=img.getBoundingClientRect();
+    return [width,height];
+  });
+  const originalLogoSize=await logoSize();
   assert.equal(await tab.locator('.card').count(),0);
   assert.equal(await tab.evaluate(()=>performance.getEntriesByType('resource').some(e=>e.name.endsWith('/assets/update-orbit.js'))),false);
   await clickLogo();
@@ -139,6 +144,13 @@ try{
   payload=Buffer.from(payload);payload[100]^=1;
   await tab.reload();
   await tab.locator('#projectLogo.has-update').waitFor();
+  assert.deepEqual(await logoSize(),originalLogoSize,'the new badge must not resize the logo');
+  const badgeGap=()=>logo.evaluate(el=>{
+    const badge=getComputedStyle(el,'::after');
+    return document.querySelector('.project-switcher').getBoundingClientRect().left-
+      el.getBoundingClientRect().left-parseFloat(badge.left)-parseFloat(badge.width);
+  });
+  assert(await badgeGap()>0);
   const badge=await logo.evaluate(el=>{
     const style=getComputedStyle(el,'::after');
     return [style.width,style.height,style.backgroundImage.includes('/assets/update-new.svg')];
@@ -147,7 +159,7 @@ try{
   await testShot('badge');
   // The outer half lies beyond the original button. It must open the same dialog.
   const box=await logo.boundingBox();
-  await tab.mouse.click(box.x+35,box.y+8);
+  await tab.mouse.click(box.x+35,box.y+5);
   await tab.locator('#updateAction:enabled').waitFor();
   await tab.locator('#updateOrbit canvas').waitFor();
   assert.equal(await tab.locator('#updateTitle').innerText(),'Snapin Canvas');
@@ -156,6 +168,7 @@ try{
   await pause(750);
   await testShot('update');
   await tab.setViewportSize({width:355,height:590});
+  assert(await badgeGap()>0);
   assert(await tab.locator('#boardUpdate').evaluate(el=>el.scrollWidth<=el.clientWidth));
   await testShot('narrow');
   await tab.keyboard.press('Escape');

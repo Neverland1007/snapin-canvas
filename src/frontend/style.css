@@ -14,9 +14,8 @@ header {height:var(--board-header-height);padding:0 38px 0 24px;display:flex;ali
 .project .logo picture {display:block;width:100%}
 .project .logo img {display:block;width:100%;height:auto;transform:scale(1.28)}
 .project .logo:has(#projectLogo[aria-haspopup="dialog"]){margin-right:8px}
-#projectLogo.has-update img{transform:none}
 #projectLogo.has-update::after {
-  content:"";position:absolute;left:calc(50% + 5px);top:4px;width:21px;height:9px;
+  content:"";position:absolute;left:calc(50% + 7px);top:1px;width:21px;height:9px;
   background:url("assets/update-new.svg") no-repeat;
 }
 #boardUpdate {
@@ -653,6 +652,8 @@ dialog.thread-dialog {
 @media(max-width:650px){
  body{--board-header-height:52px;--board-header-control:36px}
  header{height:var(--board-header-height);padding:0 10px}.project{gap:3px}.project .logo{width:23.4px}
+ .project .logo:has(#projectLogo[aria-haspopup="dialog"]){margin-right:15px}
+ #projectLogo.has-update::after{left:calc(50% + 5px)}
  .project-switcher{width:min(137px,32vw)}#projects{width:30px}#projectTitle,#projectNameEdit{padding-left:9px}
  #projectTitle,#projectNameEdit{font-size:14px}.head-actions{gap:5px}.head-actions>button{padding:6px 9px}
  #projectMenu{left:0;top:43px;width:min(300px,calc(100vw - 20px))}
