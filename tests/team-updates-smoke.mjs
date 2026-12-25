@@ -235,6 +235,11 @@ try{
   assert.equal(await button.innerText(),'立即更新 · 50%');
   assert(await button.isEnabled());
   assert.equal(await button.evaluate(el=>new DOMMatrix(getComputedStyle(el,'::before').transform).a),.5);
+  const progressEdge=()=>button.evaluate(el=>{
+    const fill=getComputedStyle(el,'::before');
+    return [fill.borderRightWidth,fill.boxShadow!=='none'];
+  });
+  assert.deepEqual(await progressEdge(),['1px',true]);
   await tab.emulateMedia({reducedMotion:'no-preference'});
   assert.equal(await button.evaluate(el=>getComputedStyle(el,'::after').animationDuration),'1.81s');
   await tab.emulateMedia({reducedMotion:'reduce'});
@@ -253,6 +258,7 @@ try{
   console.log('PASS skip and restore across tabs and reload, background progress and verified cache, no automatic install');
   await button.click();
   await msg(/标签页/);
+  assert.deepEqual(await progressEdge(),['0px',false],'a full bar must not light up the rounded edge');
   assert.equal((await state()).token,initial.token);
   await tab.locator('#updateLater').click();
   await other.close();

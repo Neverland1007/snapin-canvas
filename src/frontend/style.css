@@ -112,8 +112,11 @@ header {height:var(--board-header-height);padding:0 38px 0 24px;display:flex;ali
 }
 #updateAction::before,#updateAction::after{position:absolute;inset:0;pointer-events:none}
 #boardUpdate:is([data-installing],[data-prefetch]) #updateAction::before{
-  content:"";background:linear-gradient(90deg,#afbcd017,#afbcd070);border-right:1px solid #ced4de;
-  box-shadow:0 0 14px 2px #ced4de;transform-origin:left;transform:scaleX(var(--progress,0));
+  content:"";background:linear-gradient(90deg,#afbcd017,#afbcd070);
+  transform-origin:left;transform:scaleX(var(--progress,0));
+}
+#boardUpdate:has(#updateProgress[value]:not([hidden],[value="100"])) #updateAction::before{
+  border-right:1px solid #ced4de;box-shadow:0 0 14px 2px #ced4de;
 }
 #updateFooter{margin-top:14px;min-height:26px;display:grid;align-items:center}
 #updateMessage{font-size:13px;line-height:20px;margin:0;color:#a6adb9;overflow-wrap:anywhere;white-space:pre-wrap}
@@ -166,7 +169,12 @@ header {height:var(--board-header-height);padding:0 38px 0 24px;display:flex;ali
   }
   #boardUpdate[open]:is([data-installing],[data-prefetch]) #updateAction::after{animation:update-download 1.81s linear infinite}
   @keyframes update-sweep{from{transform:translateX(-115%)}to{transform:translateX(115%)}}
-  @keyframes update-download{from{transform:translateX(-115%)}to{transform:translateX(115%)}}
+  @keyframes update-download{
+    from{transform:translateX(-115%);opacity:0}
+    30%,70%{opacity:0}
+    40%,60%{opacity:.75}
+    to{transform:translateX(115%);opacity:0}
+  }
   #updateDetails:not([hidden]){animation:update-sheet .4s cubic-bezier(.2,.76,.25,1)}
   @keyframes update-sheet{from{opacity:.05;transform:translateY(25px)}}
 }
