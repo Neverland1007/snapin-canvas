@@ -17,10 +17,19 @@ const home=await mkdtemp(join(tmpdir(),'team-update-smoke-'));
 const {privateKey:key}=generateKeyPairSync('ed25519');
 const data=join(home,'团队测试');
 const notes=['缩放大画板时，图片显示更流畅','支持沉浸式图片预览','优化图片编辑器的进入和返回动效'];
-let envelope,payload,server,browser,tab,upload;
+let envelope,payload,server,browser,tab,upload,holdDownload,downloads=0;
 const feed=createServer((req,res)=>{
   if(req.url==='/stable.json')return res.end(JSON.stringify(envelope));
-  if(req.url==='/team-v'+envelope.release.version+'/canvas.gz')return res.end(payload);
+  if(req.url==='/team-v'+envelope.release.version+'/canvas.gz'){
+    downloads++;
+    if(holdDownload){
+      const half=Math.ceil(payload.length/2);
+      res.write(payload.subarray(0,half));
+      holdDownload.resolve(()=>res.end(payload.subarray(half)));
+      return;
+    }
+    return res.end(payload);
+  }
   res.writeHead(404);res.end();
 });
 async function listen(s){
@@ -73,6 +82,8 @@ try{
     method:'POST',headers:{'x-board-token':token,origin,'content-type':'application/json'},body:JSON.stringify(body)
   });
   assert.equal((await post('update-apply',{},'bad')).status,403);
+  assert.equal((await post('update-skip',{version:'0.8.1'},'bad')).status,403);
+  assert.equal((await post('update-prefetch',{version:'0.8.1'},initial.token,'https://example.com')).status,403);
   assert.equal((await post('update-prepare',{},initial.token,'https://example.com')).status,403);
   assert.equal((await post('update-apply',{version:'0.8.1'})).status,400);
   assert.throws(()=>execFileSync(process.execPath,['scripts/launch-board.mjs','--check-install'],{env,cwd:plugin,stdio:'ignore'}));
@@ -117,6 +128,8 @@ try{
   assert.equal(await logo.evaluate(el=>el.classList.contains('has-update')),false);
   await tab.keyboard.press('Escape');
   envelope=valid;
+  const good=payload;
+  payload=Buffer.from(payload);payload[100]^=1;
   await tab.reload();
   await tab.locator('#projectLogo.has-update').waitFor();
   await clickLogo();
@@ -134,8 +147,6 @@ try{
   envelope=valid;
   await tab.setViewportSize({width:1100,height:720});
   await clickLogo();
-  const good=payload;
-  payload=Buffer.from(payload);payload[100]^=1;
   await button.click();await msg(/校验失败/);
   assert.equal((await current()).version,'0.8.0');
   payload=good;
@@ -144,6 +155,38 @@ try{
   const other=await browser.newPage();
   await open(other);
   await clickLogo();
+  const skip=tab.locator('#updateSkip');
+  await other.locator('#projectLogo.has-update').waitFor();
+  await skip.click();
+  await other.locator('#projectLogo.has-update').waitFor({state:'detached'});
+  await tab.locator('#boardUpdate').waitFor({state:'hidden'});
+  const baseline=downloads;
+  await tab.reload();
+  await tab.locator('#projectLogo[aria-haspopup=dialog]').waitFor();
+  await clickLogo();
+  assert.equal(await skip.innerText(),'恢复提醒');
+  assert.equal(await button.innerText(),'仍然更新');
+  assert.equal(await tab.locator('#projectLogo.has-update').count(),0);
+  await testShot('skipped');
+  await pause(3200);
+  assert.equal(downloads,baseline);
+  holdDownload=Promise.withResolvers();
+  await skip.click();
+  await other.locator('#projectLogo.has-update').waitFor();
+  await msg(/正在后台下载.*50%/);
+  await testShot('prefetch');
+  await tab.locator('#updateLater').click();
+  const finish=await holdDownload.promise;
+  holdDownload=null;
+  finish();
+  await tab.waitForFunction(()=>document.querySelector('#updateAction').textContent==='立即安装');
+  assert.equal(downloads,baseline+1);
+  assert.equal((await current()).version,'0.8.0');
+  assert.equal((await post('update-apply',{version:'0.8.1'})).status,400);
+  await clickLogo();
+  assert.equal(await button.innerText(),'立即安装');
+  await testShot('ready');
+  console.log('PASS skip and restore across tabs and reload, background progress and verified cache, no automatic install');
   await button.click();
   await msg(/标签页/);
   assert.equal((await state()).token,initial.token);
@@ -171,6 +214,7 @@ try{
   upload.write(image.subarray(0,70));
   await clickLogo();await button.click();
   await msg(/等待画板任务/);
+  assert.deepEqual(await (await post('update-prefetch',{version:'0.8.1'})).json(),{deferred:true});
   assert.equal((await state()).token,initial.token);
   const uploaded=new Promise((resolve,reject)=>{
     upload.on('error',reject);
@@ -188,6 +232,7 @@ try{
   await tab.locator('#projectLogo[aria-haspopup=dialog]').waitFor();
   const after=await state();
   assert.equal(after.version,'0.8.1');
+  assert.equal(downloads,baseline+1,'manual install must reuse the verified package');
   assert.notEqual(after.token,initial.token);
   assert.equal(after.storageScope,initial.storageScope);
   assert.equal((await current()).version,'0.8.1');

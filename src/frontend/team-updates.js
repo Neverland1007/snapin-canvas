@@ -5,12 +5,15 @@ const interval=4*60*60*1000;
 export function mountUpdates({api,info,save,project,waiting,notice}){
   const logo=$('projectLogo'),dialog=$('boardUpdate'),title=$('updateTitle'),message=$('updateMessage');
   const action=$('updateAction'),later=$('updateLater'),close=$('updateClose'),bar=$('updateProgress');
+  const skip=$('updateSkip');
   const client=crypto.randomUUID();
   const call=(method,params)=>api('update-'+method,{client,...params},false);
-  let release,checking=false,installing=false,scheduled=false,events,lastCheck=0,lastNotice='';
+  let release,displayed,checking=false,installing=false,scheduled=false,events,lastCheck=0,lastNotice='';
+  let skipped=false,ready=false,canPrefetch=false,changing=false,prefetchTimer,background;
   function connect(){
     events?.close();
     events=new EventSource('/api/update-client?client='+client);
+    events.addEventListener('preference',()=>{void check()});
   }
   connect();
   window.addEventListener('pagehide',()=>events.close());
@@ -20,46 +23,115 @@ export function mountUpdates({api,info,save,project,waiting,notice}){
     message.textContent=text;
   }
   function render(){
-    logo.classList.toggle('has-update',!!release);
-    logo.title=release?'发现新版本 '+release.version:'版本与更新';
+    logo.classList.toggle('has-update',!!release&&!skipped);
+    logo.title=release&&!skipped?'发现新版本 '+release.version:'版本与更新';
     logo.setAttribute('aria-label',logo.title);
-    title.textContent=release?'发现新版本':checking?'正在检查更新…':'已是最新版本';
+    title.textContent=release?(skipped?'已跳过此版本':'发现新版本'):checking?'正在检查更新…':'已是最新版本';
     $('updateVersion').textContent=release?
       'v'+info.version+'  →  v'+release.version+'　·　'+(release.size/1048576).toFixed(1)+' MB':
       '当前版本 v'+info.version;
-    $('updateNotes').replaceChildren(...(release?.notes||[]).map(note=>{
-      const li=document.createElement('li');li.textContent=note;return li;
-    }));
-    later.textContent=scheduled?'取消等待':release?'稍后提醒':'关闭';
-    close.disabled=later.disabled=installing&&!scheduled;
-    action.disabled=checking||installing;
-    action.textContent=scheduled?'等待中…':installing?'正在更新…':release?'立即更新':'检查更新';
+    if(displayed!==release){
+      displayed=release;
+      $('updateNotes').replaceChildren(...(release?.notes||[]).map(note=>{
+        const li=document.createElement('li');li.textContent=note;return li;
+      }));
+    }
+    skip.hidden=!release||installing||!canPrefetch;
+    skip.disabled=checking||changing;
+    skip.textContent=skipped?'恢复提醒':'跳过此版本';
+    later.textContent=scheduled?'取消等待':release&&!skipped?'稍后提醒':'关闭';
+    close.disabled=later.disabled=changing||installing&&!scheduled;
+    action.disabled=checking||installing||changing;
+    action.textContent=scheduled?'等待中…':installing?'正在更新…':skipped?'仍然更新':ready?'立即安装':release?'立即更新':'检查更新';
     bar.hidden=true;
-    show(release?'更新后将自动返回当前画板，工程和素材会保留。':'');
+    show(!release?'':skipped?'已停止提醒和预下载。下个版本仍会提醒。':
+      ready?'更新包已下载并校验，安装后将返回当前画板。':'更新后将自动返回当前画板，工程和素材会保留。');
+  }
+  function schedulePrefetch(delay=3000){
+    clearTimeout(prefetchTimer);
+    if(!canPrefetch||!release||skipped||ready||navigator.connection?.saveData)return;
+    prefetchTimer=setTimeout(async()=>{
+      if(checking||changing||installing||skipped||!release||ready)return;
+      if(waiting())return schedulePrefetch(15000);
+      const version=release.version;
+      if(background?.version===version)return;
+      const request=background={version};
+      const relevant=()=>request===background&&release?.version===version&&!installing&&!checking&&!changing&&!skipped;
+      const progress=async()=>{
+        if(!dialog.open||!relevant())return;
+        const status=await call('progress').catch(()=>null);
+        if(!relevant()||status?.progress==null)return;
+        bar.hidden=false;
+        bar.value=status.progress;
+        show('正在后台下载　'+bar.value+'% · 关闭弹窗后继续下载');
+      };
+      const poll=setInterval(progress,500);
+      try{
+        const result=await call('prefetch',{version});
+        if(!relevant())return;
+        if(result.deferred)return schedulePrefetch(15000);
+        ready=!!result.ready;
+        render();
+      }catch{
+        if(relevant()){
+          bar.hidden=true;
+          show('预下载未完成，点击「立即更新」可重新下载。');
+        }
+      }finally{
+        clearInterval(poll);
+        if(background===request)background=null;
+      }
+    },delay);
   }
   async function check(manual=false){
-    if(checking||installing)return;
+    if(checking||installing||changing)return;
     checking=true;
     lastCheck=Date.now();
     render();
     try{
       const result=await call('check',{manual});
       release=result.release;
+      // P0 launchers omit these flags. Keep their original manual flow.
+      canPrefetch=typeof result.skipped==='boolean';
+      skipped=!!result.skipped;
+      ready=!!result.ready;
       checking=false;
       render();
-      if(release&&!document.querySelector('dialog[open],#toast.show')&&lastNotice!==release.version&&!document.hidden){
+      schedulePrefetch();
+      if(release&&!skipped&&!document.querySelector('dialog[open],#toast.show')&&lastNotice!==release.version&&!document.hidden){
         lastNotice=release.version;
         notice('发现新版 '+release.version+'，点击左上角 Logo 查看更新');
       }
     }catch{
       checking=false;
-      release=null;
+      release=null;skipped=ready=false;
       render();
       title.textContent='暂时无法检查更新';
       show('未能获取已验证的版本信息，请稍后重试。',true);
       action.textContent='重新检查';
     }
   }
+  skip.onclick=async()=>{
+    if(!release||installing||checking||changing)return;
+    changing=true;
+    clearTimeout(prefetchTimer);
+    render();
+    try{
+      const result=await call(skipped?'restore':'skip',{version:release.version});
+      skipped=result.skipped;
+      ready=result.ready;
+      changing=false;
+      render();
+      if(skipped){
+        dialog.close();
+        notice('已跳过 v'+release.version+'，点击左上角 Logo 可恢复提醒');
+      }else schedulePrefetch();
+    }catch{
+      changing=false;
+      render();
+      show('未能保存提醒设置，请重新检查版本。',true);
+    }
+  };
   async function reconnect(attempt){
     for(let i=0;i<90;i++){
       await pause(300);
@@ -86,22 +158,25 @@ export function mountUpdates({api,info,save,project,waiting,notice}){
     return waiting()||(await call('status')).waiting;
   }
   async function install(){
+    clearTimeout(prefetchTimer);
     installing=true;
     render();
     let poll;
     try{
       const target={version:release.version};
-      show('正在下载更新…');
-      bar.hidden=false;
+      show(ready?'正在校验并准备安装…':'正在下载更新…');
+      bar.hidden=ready;
       bar.removeAttribute('value');
       const progress=async()=>{
         const result=await call('progress').catch(()=>null);
         if(!poll||result?.progress==null)return;
+        bar.hidden=false;
         bar.value=result.progress;
         show(bar.value===100?'正在验证并安装新版…':'正在下载更新　'+bar.value+'%');
       };
       poll=setInterval(progress,350);
-      await call('prepare',target);
+      const prepared=await call('prepare',target);
+      ready=!!prepared.ready;
       clearInterval(poll);poll=null;
       bar.hidden=true;
       for(;;){
@@ -138,6 +213,7 @@ export function mountUpdates({api,info,save,project,waiting,notice}){
       }
     }catch(error){
       installing=scheduled=false;
+      ready=false;
       render();
       show(error.message||'更新未完成，请稍后重试。',true);
       action.textContent='重试';
@@ -149,7 +225,7 @@ export function mountUpdates({api,info,save,project,waiting,notice}){
     else void check(true);
   }
   function dismiss(){
-    if(installing&&!scheduled)return;
+    if(changing||installing&&!scheduled)return;
     scheduled=false;
     lastNotice='';
     dialog.close();

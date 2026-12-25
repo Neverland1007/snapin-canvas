@@ -41,7 +41,13 @@ header {height:var(--board-header-height);padding:0 38px 0 24px;display:flex;ali
 #boardUpdate .update-actions {margin-top:22px;justify-content:flex-end;flex-wrap:wrap}
 #boardUpdate .update-actions button {min-height:38px;border-radius:12px;padding:7px 18px;font-weight:500}
 #updateLater {color:#c4c4c8}
-#boardUpdate :is(#updateClose,#updateLater):hover:enabled {background:#ffffff10}
+#boardUpdate #updateSkip {padding-inline:6px;margin-left:-6px;margin-right:auto;font-size:13px;color:#aaaab0}
+#boardUpdate :is(#updateClose,#updateLater,#updateSkip):hover:enabled {background:#ffffff10}
+@media(max-width:420px){
+  #boardUpdate {padding-inline:18px}
+  #boardUpdate .update-actions {gap:4px}
+  #boardUpdate .update-actions button {padding-inline:10px;font-size:13px}
+}
 #updateAction {background:#f5f5f5;color:#151515}
 #updateAction:hover:enabled {background:#ddd}
 @media(prefers-reduced-motion:no-preference){

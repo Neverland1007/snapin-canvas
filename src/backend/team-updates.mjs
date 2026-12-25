@@ -35,7 +35,7 @@ export function teamUpdates({busy,storedProjects,storageScope,base,port,closeEve
     if(!process.connected)throw Error('更新服务未连接');
     const id=randomUUID();
     return new Promise((resolve,reject)=>{
-      const timer=setTimeout(()=>{pending.delete(id);reject(Error('更新请求超时'))},action==='prepare'?150000:15000);
+      const timer=setTimeout(()=>{pending.delete(id);reject(Error('更新请求超时'))},['prepare','prefetch'].includes(action)?150000:15000);
       pending.set(id,reply=>{
         pending.delete(id);clearTimeout(timer);
         if(reply.error)reject(Error(reply.error));
@@ -88,6 +88,18 @@ export function teamUpdates({busy,storedProjects,storageScope,base,port,closeEve
       if(locked)throw Error('画板正在切换版本');
       if(action==='status')return {waiting:blocked(body.client)};
       if(action==='check'||action==='progress')return query(action,body);
+      if(action==='skip'||action==='restore'){
+        const result=await query(action,body);
+        if(result.skipped)prepared=null;
+        for(const [id,stream] of clients){
+          if(id!==body.client)stream.write('event: preference\ndata: changed\n\n');
+        }
+        return result;
+      }
+      if(action==='prefetch'){
+        if(activeRequests||busy())return {deferred:true};
+        return query(action,body);
+      }
       if(action==='prepare'){
         const result=await query(action,body);
         prepared=result.version;

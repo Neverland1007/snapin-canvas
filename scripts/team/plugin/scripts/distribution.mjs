@@ -2,7 +2,7 @@
 import {createHash,createPublicKey,randomUUID,verify} from 'node:crypto';
 import {gunzip} from 'node:zlib';
 import {promisify} from 'node:util';
-import {mkdir,mkdtemp,readFile,rename,rm,writeFile} from 'node:fs/promises';
+import {lstat,mkdir,mkdtemp,readFile,rename,rm,writeFile} from 'node:fs/promises';
 import {dirname,join} from 'node:path';
 
 const unpack=promisify(gunzip);
@@ -57,12 +57,15 @@ export async function stage(root,release,bytes){
   }finally{await rm(dir,{force:true,recursive:true});}
 }
 
-export async function setCurrent(root,entry){
-  const tmp=join(root,'.current-'+randomUUID());
+async function atomicWrite(root,name,bytes){
+  const tmp=join(root,'.'+name+'-'+randomUUID());
   try{
-    await writeFile(tmp,JSON.stringify(entry),{flag:'wx',mode:0o600,flush:true});
-    await rename(tmp,join(root,'current.json'));
+    await writeFile(tmp,bytes,{flag:'wx',mode:0o600,flush:true});
+    await rename(tmp,join(root,name));
   }finally{await rm(tmp,{force:true}).catch(()=>{});}
+}
+export function setCurrent(root,entry){
+  return atomicWrite(root,'current.json',JSON.stringify(entry));
 }
 export async function current(root){
   const entry=await readFile(join(root,'current.json'),'utf8').catch(e=>{
@@ -76,12 +79,13 @@ export async function current(root){
   return {version,id,sha256};
 }
 
-export async function download(location,limit,progress){
+export async function download(location,limit,progress,cancel){
   const url=new URL(location);
   // HTTP is only for an isolated local feed, never a remote mirror.
   if(url.username||url.password||!(url.protocol==='https:'||
     (url.hostname==='127.0.0.1'&&url.protocol==='http:')))throw Error('更新地址无效');
-  const signal=AbortSignal.timeout(progress?120000:10000);
+  const timeout=AbortSignal.timeout(progress?120000:10000);
+  const signal=cancel?AbortSignal.any([timeout,cancel]):timeout;
   let response=await fetch(url,{signal,redirect:'manual',cache:'no-store'});
   if(response.status===302&&url.hostname==='github.com'){
     const next=new URL(response.headers.get('location'));
@@ -102,50 +106,141 @@ export async function download(location,limit,progress){
 }
 
 export function distribution(config,root){
-  let checking,preparing,latest,staged,lastCheck=0,progress=null;
-  async function check(manual){
-    // Cache only near-simultaneous tab opens. Each four-hour tick must
-    // actually reach the feed, even if the prior download was slow.
-    if(!manual&&Date.now()-lastCheck<60000&&latest)return latest;
+  const cache=join(root,'update.gz'),preference=join(root,'skipped-version');
+  let checking,preparing,latest,staged,transfer,lastCheck=0,skipped,ready=false;
+  // Serialize changes to the single cache slot, never the network transfer.
+  // A skip or superseding release can therefore cancel a slow download.
+  let changes=Promise.resolve();
+  function change(work){
+    const result=changes.then(work);
+    changes=result.catch(()=>{});
+    return result;
+  }
+  async function cached(release){
+    try{
+      const stat=await lstat(cache);
+      if(stat.isFile()&&stat.size===release.size){
+        const bytes=await readFile(cache);
+        if(digest(bytes)===release.sha256)return bytes;
+      }
+    }catch{}
+    ready=false;
+    await rm(cache,{force:true}).catch(()=>{});
+  }
+  async function discard(){
+    if(transfer){
+      transfer.controller.abort();
+      await transfer.promise.catch(()=>{});
+    }
+    ready=false;
+    await rm(cache,{force:true}).catch(()=>{});
+  }
+  async function accept(release,installed){
+    if(skipped===undefined){
+      skipped=await readFile(preference,'utf8').catch(error=>{
+        if(error.code!=='ENOENT')throw error;
+        return '';
+      });
+    }
+    if(!newer(release.version,installed)||(skipped===release.version&&!preparing))await discard();
+    else if(latest?.sha256!==release.sha256){
+      if(transfer)await discard();
+      ready=Boolean(await cached(release));
+    }
+    latest=release;
+    lastCheck=Date.now();
+    return release;
+  }
+  function check(manual,installed){
+    if(!manual&&Date.now()-lastCheck<60000&&latest&&newer(latest.version,installed))return latest;
     checking??=download(config.feed,128*1024).then(bytes=>{
-      latest=manifest(JSON.parse(bytes),config.key);
-      lastCheck=Date.now();
-      return latest;
+      const release=manifest(JSON.parse(bytes),config.key);
+      return change(()=>accept(release,installed));
     }).catch(error=>{
-      latest=null;
+      lastCheck=0;
       throw error;
     }).finally(()=>{checking=null});
     return checking;
   }
+  function target(version,installed){
+    if(!lastCheck||!latest||latest.version!==version||!newer(version,installed))throw Error('版本已变化，请重新检查');
+    return latest;
+  }
+  function status(release){
+    return {skipped:skipped===release.version,ready:ready||staged?.sha256===release.sha256,
+      progress:transfer?.progress??null};
+  }
+  // Prefetch stores only a verified compressed file. Extracting runnable
+  // code and issuing a prepare acknowledgement require an explicit click.
+  function fetchPackage(release){
+    if(transfer)return transfer.promise;
+    const job=transfer={progress:0,controller:new AbortController()};
+    const signal=job.controller.signal;
+    job.promise=(async()=>{
+      if(ready){
+        const bytes=await cached(release);
+        if(bytes)return bytes;
+      }
+      signal.throwIfAborted();
+      const name='team-v'+release.version+'/canvas.gz';
+      const data=await download(config.base+name,release.size,p=>{job.progress=p},signal);
+      signal.throwIfAborted();
+      if(data.length!==release.size||digest(data)!==release.sha256)throw Error('更新包完整性校验失败');
+      await atomicWrite(root,'update.gz',data);
+      ready=true;
+      return data;
+    })().finally(()=>{transfer=null});
+    return job.promise;
+  }
   async function prepare(release){
     if(staged?.sha256===release.sha256)return staged;
-    progress=0;
-    try{
-      const name='team-v'+release.version+'/canvas.gz';
-      const data=await download(config.base+name,release.size,p=>{progress=p});
-      const next=await stage(root,release,data);
-      if(staged)await rm(join(root,staged.id),{recursive:true,force:true});
-      staged=next;
-      return next;
-    }finally{progress=null;}
-  }
-  function target(version,installed){
-    if(!latest||latest.version!==version||!newer(version,installed))throw Error('版本已变化，请重新检查');
-    return latest;
+    const data=await fetchPackage(release);
+    const next=await stage(root,release,data);
+    if(staged)await rm(join(root,staged.id),{recursive:true,force:true});
+    staged=next;
+    return next;
   }
   return {
     async query({action,manual,version},installed){
       if(action==='check'){
-        const release=await check(manual);
-        return {release:newer(release.version,installed)?release:null};
+        const release=await check(manual,installed);
+        await changes;
+        if(!newer(release.version,installed))return {release:null};
+        return {release,...status(release)};
       }
-      if(action==='progress')return {progress};
-      if(action!=='prepare')throw Error('未知更新操作');
-      const release=target(version,installed);
-      preparing??=prepare(release).finally(()=>{preparing=null});
-      const result=await preparing;
-      if(result.sha256!==release.sha256)throw Error('版本已变化，请重新检查');
-      return {version};
+      if(action==='progress')return latest?status(latest):{progress:null};
+      if(action==='skip'||action==='restore'){
+        return change(async()=>{
+          const release=target(version,installed);
+          if(preparing)throw Error('正在准备更新，请稍后重试');
+          const value=action==='skip'?version:'';
+          await atomicWrite(root,'skipped-version',value);
+          skipped=value;
+          if(skipped){
+            await discard();
+            if(staged){
+              const old=staged;
+              staged=null;
+              await rm(join(root,old.id),{recursive:true,force:true}).catch(()=>{});
+            }
+          }
+          return status(release);
+        });
+      }
+      if(action!=='prefetch'&&action!=='prepare')throw Error('未知更新操作');
+      const {job,release}=await change(()=>{
+        const release=target(version,installed);
+        if(action==='prefetch'){
+          if(skipped===version||status(release).ready)return {release};
+          return {release,job:fetchPackage(release)};
+        }
+        preparing??=prepare(release).finally(()=>{preparing=null});
+        return {release,job:preparing};
+      });
+      const result=await job;
+      if(target(version,installed).sha256!==release.sha256||
+        (action==='prepare'&&result.sha256!==release.sha256))throw Error('版本已变化，请重新检查');
+      return {version,...status(release)};
     },
     take(version,installed){
       const release=target(version,installed);
