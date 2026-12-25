@@ -13,46 +13,117 @@ header {height:var(--board-header-height);padding:0 38px 0 24px;display:flex;ali
 #projectLogo {display:grid;place-items:center;width:100%;height:100%;padding:0;border-radius:7px;pointer-events:auto;background:transparent}
 .project .logo picture {display:block;width:100%}
 .project .logo img {display:block;width:100%;height:auto;transform:scale(1.28)}
+.project .logo:has(#projectLogo[aria-haspopup="dialog"]){margin-right:8px}
+#projectLogo.has-update img{transform:none}
 #projectLogo.has-update::after {
-  content:"";position:absolute;right:-2px;top:-2px;width:8px;height:8px;
-  background:#ff5858;box-shadow:0 0 0 2px var(--board);border-radius:50%;
+  content:"";position:absolute;left:calc(50% + 5px);top:4px;width:21px;height:9px;
+  background:url("assets/update-new.svg") no-repeat;
 }
 #boardUpdate {
-  width:min(420px,calc(100vw - 28px));max-height:calc(100dvh - 32px);padding:22px 26px 24px;
-  border:1px solid var(--rule);border-radius:20px;color:var(--bright);background:var(--frame);
-  font:14px/1.6 "PingFang SC",system-ui,sans-serif;box-shadow:0 14px 70px #0009;color-scheme:dark;
+  width:min(416px,calc(100vw - 28px));max-height:calc(100dvh - 28px);padding:0;overflow:auto;
+  border:0;border-radius:29px;color:#f7f9fd;background:linear-gradient(black 38%,#050609 96%);
+  font:14px/1.5 -apple-system,BlinkMacSystemFont,"PingFang SC",system-ui,sans-serif;text-align:center;
+  box-shadow:0 24px 60px #0006,0 0 100px -30px #0008,0 4px 12px #0003;color-scheme:dark;
+  --scroll-track:#08090a;--scroll-thumb:#414248;overscroll-behavior:contain;
 }
-#boardUpdate::backdrop {background:#0009;backdrop-filter:blur(5px)}
-#boardUpdate .update-brand,#boardUpdate .update-actions {display:flex;align-items:center;gap:10px}
-#boardUpdate .update-brand {font:600 15px/1.4 system-ui,sans-serif}
-#boardUpdate .update-brand>img {margin-left:-4px;transform:scale(1.2)}
-#updateClose {display:grid;place-items:center;margin-left:auto;width:28px;height:28px;padding:0;border-radius:8px}
-#boardUpdate h2 {font-size:21px;font-weight:550;margin:22px 0 2px}
-#boardUpdate p {margin:0;font-size:13px;color:#aaaab0;overflow-wrap:anywhere}
-#updateVersion {font-variant-numeric:tabular-nums}
-#updateNotes {margin:18px 0 0;border-block:1px solid var(--rule);padding:14px 0 14px 19px;
-  color:#dedee1;overflow-wrap:anywhere;max-height:32dvh;overflow-y:auto}
-#updateNotes:empty,#updateMessage:empty {display:none}
-#updateNotes li {padding-left:2px;margin:5px 0}
-#updateNotes li::marker {color:#858589}
-#boardUpdate #updateMessage {margin-top:16px}
-#boardUpdate #updateMessage.error {color:#ffaba3}
-#updateProgress {display:block;width:100%;height:6px;margin-top:20px;accent-color:#8ac1ff}
-#boardUpdate .update-actions {margin-top:22px;justify-content:flex-end;flex-wrap:wrap}
-#boardUpdate .update-actions button {min-height:38px;border-radius:12px;padding:7px 18px;font-weight:500}
-#updateLater {color:#c4c4c8}
-#boardUpdate #updateSkip {padding-inline:6px;margin-left:-6px;margin-right:auto;font-size:13px;color:#aaaab0}
-#boardUpdate :is(#updateClose,#updateLater,#updateSkip):hover:enabled {background:#ffffff10}
-@media(max-width:420px){
-  #boardUpdate {padding-inline:18px}
-  #boardUpdate .update-actions {gap:4px}
-  #boardUpdate .update-actions button {padding-inline:10px;font-size:13px}
+#boardUpdate::backdrop{background:#060709ae;backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px)}
+#boardUpdate::after{content:"";position:absolute;inset:0;border-radius:inherit;border:1px solid #ffffff23;pointer-events:none}
+#boardUpdate .update-sky{position:relative;aspect-ratio:416/216;mask-image:linear-gradient(#000 63%,#000e 72%,#0006 81%,#0001 89%,transparent 92%)}
+#updateOrbit,#updateOrbit canvas{position:absolute;inset:0;width:100%;height:100%;display:block}
+#boardUpdate[open] #updateOrbit {background:center/cover no-repeat url(assets/update-orbit.webp)}
+#updateOrbit canvas{touch-action:none;cursor:grab}
+#updateOrbit canvas:active{cursor:grabbing}
+#boardUpdate[open] .update-sky span {
+  position:absolute;left:50%;top:42%;width:23.08%;aspect-ratio:1;translate:-50% -50%;pointer-events:none;
+  filter:drop-shadow(0 0 0 white) drop-shadow(0 2px 6px #080a10db) drop-shadow(0 5px 15px #0009);
 }
-#updateAction {background:#f5f5f5;color:#151515}
-#updateAction:hover:enabled {background:#ddd}
+#boardUpdate[open] .update-sky span::after {
+  content:"";display:block;height:100%;mask:url(assets/project-logo-still.svg) center/contain no-repeat;mask-mode:luminance;
+  background:linear-gradient(135deg,#f0f5ff,#c4cbdb 25%,#fff 45%,#b8bfcd 70%,#eef3ff);background-size:190% 190%;
+}
+#updateClose{
+  position:absolute;right:17px;top:17px;width:30px;height:30px;border:1px solid #fff2;border-radius:50%;
+  background:#363a4238;display:grid;place-items:center;backdrop-filter:blur(12px);padding:0;
+}
+#updateClose img{filter:brightness(2)}
+#updateClose:hover:enabled{background:#353b46a6}
+#boardUpdate .update-body{position:relative;display:flex;flex-direction:column;margin-top:-4.55%;padding:0 7.69% 21px;min-height:339px}
+#updateTitle{font-size:26px;font-weight:600;line-height:40px;margin:0;letter-spacing:-.5px}
+#boardUpdate[data-release] #updateTitle{
+  font-size:clamp(28px,8vw,34px);letter-spacing:-1.58px;font-weight:590;
+  background:linear-gradient(140deg,#fff 12%,#e0e4ed 37%,#fff 49%,#e0e4ed 58%,#fff 74%);
+  background-clip:text;color:transparent;
+}
+#updateVersion,#updateMessage{margin:10px 0 0;color:#a6adb9;overflow-wrap:anywhere}
+#updateVersion{line-height:18px;font-variant-numeric:tabular-nums;white-space:pre-wrap}
+#updateVersion strong{font-weight:550;color:#e6e8eb}
+#updateNotes{
+  text-align:left;margin:22px 0 0;padding:2px 0 2px 6%;list-style:none;
+  font-size:15px;line-height:22px;color:#e2e5eb;display:grid;gap:16px;
+  overflow-wrap:anywhere;max-height:clamp(90px,24dvh,200px);overflow:auto;overscroll-behavior:contain;
+}
+#updateNotes li{display:flex;gap:15px;align-items:flex-start}
+#updateNotes svg{width:21px;height:21px;color:#ced4de;flex:none}
+#updateNotes:empty,#updateMessage:empty{display:none}
+#boardUpdate #updateMessage{margin-top:14px;font-size:13px}
+#boardUpdate #updateMessage.error{color:#ffaba3}
+#updateProgress{
+  appearance:none;display:block;width:100%;height:3px;margin-top:4px;border:0;border-radius:3px;
+  background:#ffffff1a;overflow:hidden;accent-color:#cad7ed;
+}
+#updateProgress::-webkit-progress-bar{background:transparent}
+#updateProgress::-webkit-progress-value{background:linear-gradient(90deg,#788397,#f4f8ff)}
+#updateProgress::-moz-progress-bar{background:#e4ecfa}
+#boardUpdate .update-body:has(progress:not([hidden])) #updateMessage{margin-top:6px;line-height:18px;font-size:12px}
+#boardUpdate .update-body:has(progress:not([hidden])) .update-actions{padding-top:8px}
+#boardUpdate .update-actions{margin-top:auto;padding-top:24px}
+#updateAction {
+  display:flex;gap:8px;justify-content:center;align-items:center;
+  height:50px;width:100%;border-radius:99px;color:#0c1118;font-size:16px;font-weight:550;
+  background:linear-gradient(172deg,#fff 3%,#e5e7ed);box-shadow:inset 0 1px #fff,inset 0 -1px 3px #b6c9ed9e,0 6px 30px -10px #afbcd060;
+}
+#boardUpdate[data-release] #updateAction:not(:disabled)::before{
+  content:"";width:18px;height:18px;
+  background:center/contain no-repeat url("assets/detail-download.svg");filter:brightness(0);
+}
+#updateAction:hover:enabled{box-shadow:0 4px 32px #afbcd044}
+#updateAction:disabled{opacity:.82}
+#boardUpdate[data-installing] #updateAction{
+  background:linear-gradient(90deg,#343d4c,#536078) left/var(--progress,0%) 100% no-repeat,#191c22;
+  color:white;border:1px solid #ffffff2b;box-shadow:none;opacity:1;
+}
+#boardUpdate[data-installing] #updateProgress{position:absolute;clip-path:inset(50%);width:1px;height:1px}
+#boardUpdate[data-installing] #updateLater:disabled{visibility:hidden}
+#boardUpdate .update-secondary{display:flex;align-items:center;justify-content:center;margin-top:14px;min-height:26px}
+#boardUpdate .update-secondary button{padding:0 16px;font-size:13px;line-height:26px;color:#a6adb9}
+#updateSkip{position:relative}
+#updateSkip::before{content:"";position:absolute;left:0;top:8px;height:11px;width:1px;background:#ffffff36}
+#boardUpdate .update-secondary button:hover:enabled{background:none;color:white}
+#boardUpdate .update-done{display:none;margin:16px auto;color:#ced4de}
+#boardUpdate[data-complete] .update-done{display:block}
+#boardUpdate[data-complete] .update-secondary{visibility:hidden}
+@media(max-width:390px){
+  #boardUpdate .update-body{padding-inline:6%}
+  #updateNotes{padding-left:0;font-size:14px}
+  #updateNotes li{gap:10px}
+  #boardUpdate .update-secondary button{padding-inline:12px}
+}
 @media(prefers-reduced-motion:no-preference){
-  #boardUpdate[open] {animation:board-update-in .16s ease-out}
-  @keyframes board-update-in {from{opacity:0;transform:scale(.97) translateY(4px)}}
+  #updateAction{transition:background-size .35s linear,box-shadow .2s}
+  #updateProgress::-webkit-progress-value{transition:width .5s linear}
+  #projectLogo.has-update::after{animation:update-badge-in .42s cubic-bezier(.18,1.45,.36,1)}
+  #boardUpdate[open]{animation:board-update-in .42s cubic-bezier(.2,.8,.2,1)}
+  #boardUpdate[open] .update-sky span::after{
+    mask-image:url(assets/project-logo-motion.svg);
+    animation:update-shine 2.73s ease-in-out infinite alternate;
+  }
+  #boardUpdate[open] .update-sky span{animation:update-hover 4.1s ease-in-out infinite alternate}
+  #boardUpdate[open] .update-body{animation:board-update-in .52s .1s cubic-bezier(.2,.8,.2,1) both}
+  #boardUpdate[open] .update-done{animation:update-badge-in .55s cubic-bezier(.18,1.45,.36,1)}
+  @keyframes update-badge-in{from{opacity:0;transform:scale(.6)}}
+  @keyframes board-update-in{from{opacity:0;transform:translateY(15px) scale(.95)}}
+  @keyframes update-shine{from{background-position:0 0}to{background-position:100% 90%}}
+  @keyframes update-hover{from{transform:translateY(-2px)}to{transform:translateY(2px)}}
 }
 #canvasVersion {
   position:absolute;z-index:1;top:calc(100% + 8px);left:0;padding:4px 8px;border:1px solid #404040;

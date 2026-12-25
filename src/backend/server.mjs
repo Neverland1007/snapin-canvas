@@ -1552,6 +1552,7 @@ const server=http.createServer(async(req,res)=>{
         return res.end();
       }
       if(pages.has(relative))file=path.join(base,pages.get(relative));
+      else if(/^assets\/update-(?:new\.svg|orbit\.(?:js|webp))$/.test(relative))file=path.join(base,relative);
       else if(/^assets\/settings\/(?:sunburst\.png|(?:close|key|eye|connected)\.svg)$/.test(relative))file=path.join(base,relative);
       else if(browserModules.has(relative)||/^assets\/(?:coach\/(?:mecha\.png|panel\/(?:avatar\.png|[a-z]+\.svg)|noto\/(?:wght\.css|files\/noto-sans-sc-[a-z0-9-]+\.woff2)|(?:alert|agent|like|wand)-[a-z]+\.svg|(?:book|close|filter|check|dot|copy|more|next)\.svg)|reply-markdown\.js|pin-hls\.js|clip-trimmer\.js|bot-avatar\.js|bot-ghost\.png|[a-z]+\.jpg|(?:project-logo-(?:motion|still)|project-check|project-chevron|project-dialog-close|thread-(?:dialog-close|search|add|added|clock|folder)|tool-(?:pointer|hand|text)|editor-(?:grip|draw|comment|cutout-(?:mask|pattern|subject|frame)|erase|crop|route|close|model|send)|group-(?:chat|image|terminal)|composer-(?:check|expanded|route|close|add|remove|model|send)|prompt-(?:list|quick-add|manage|dialog-add|close|category-add|chevron)|detail-(?:close|quote|image|download|locate|branch|open))\.svg)$/.test(relative))file=path.join(base,relative);
       else return json({error:'文件不存在'},404);

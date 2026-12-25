@@ -109,10 +109,15 @@ try{
   const msg=pattern=>tab.locator('#updateMessage').filter({hasText:pattern}).waitFor();
   await open(tab);
   assert.equal(await tab.locator('.card').count(),0);
+  assert.equal(await tab.evaluate(()=>performance.getEntriesByType('resource').some(e=>e.name.endsWith('/assets/update-orbit.js'))),false);
   await clickLogo();
+  await tab.locator('#updateOrbit canvas').waitFor();
+  const scene=await tab.locator('#updateOrbit canvas').elementHandle();
   assert.equal(await tab.locator('#updateTitle').innerText(),'已是最新版本');
   assert.equal(await tab.locator('#boardUpdate').getByText(/更新通道|测试版|灰度/).count(),0);
   await tab.keyboard.press('Escape');
+  await tab.locator('#updateOrbit canvas').waitFor({state:'detached'});
+  assert(await scene.evaluate(canvas=>canvas.getContext('webgl2').isContextLost()));
   assert(await logo.evaluate(el=>document.activeElement===el));
   await tab.locator('#projectTitle').click();
   await tab.locator('#projectNameEdit').fill('团队测试项目');
@@ -134,7 +139,21 @@ try{
   payload=Buffer.from(payload);payload[100]^=1;
   await tab.reload();
   await tab.locator('#projectLogo.has-update').waitFor();
-  await clickLogo();
+  const badge=await logo.evaluate(el=>{
+    const style=getComputedStyle(el,'::after');
+    return [style.width,style.height,style.backgroundImage.includes('/assets/update-new.svg')];
+  });
+  assert.deepEqual(badge,['21px','9px',true]);
+  await testShot('badge');
+  // The outer half lies beyond the original button. It must open the same dialog.
+  const box=await logo.boundingBox();
+  await tab.mouse.click(box.x+35,box.y+8);
+  await tab.locator('#updateAction:enabled').waitFor();
+  await tab.locator('#updateOrbit canvas').waitFor();
+  assert.equal(await tab.locator('#updateTitle').innerText(),'Snapin Canvas');
+  assert.match(await tab.locator('#updateVersion').innerText(),/0\.8\.0.*0\.8\.1.*MB/);
+  assert.deepEqual(await tab.locator('#updateNotes li').allTextContents(),notes);
+  await pause(750);
   await testShot('update');
   await tab.setViewportSize({width:355,height:590});
   assert(await tab.locator('#boardUpdate').evaluate(el=>el.scrollWidth<=el.clientWidth));
@@ -143,6 +162,7 @@ try{
   envelope=signed(payload,'0.8.1',['<img onerror="bad">','更新说明'.repeat(100),...notes,...notes,...notes],key);
   await tab.emulateMedia({reducedMotion:'reduce'});
   await clickLogo();
+  assert.equal(await tab.locator('#updateOrbit canvas').count(),0);
   assert.equal(await tab.locator('#updateNotes img').count(),0);
   assert(await tab.locator('#updateNotes').evaluate(el=>el.scrollHeight>el.clientHeight&&el.scrollWidth<=el.clientWidth));
   await tab.keyboard.press('Escape');
@@ -216,6 +236,7 @@ try{
   upload.write(image.subarray(0,70));
   await clickLogo();await button.click();
   await msg(/等待画板任务/);
+  await testShot('waiting');
   assert.deepEqual(await (await post('update-prefetch',{version:'0.8.1'})).json(),{deferred:true});
   assert.equal((await state()).token,initial.token);
   const uploaded=new Promise((resolve,reject)=>{
@@ -234,6 +255,13 @@ try{
   await tab.locator('#projectLogo[aria-haspopup=dialog]').waitFor();
   const after=await state();
   assert.equal(after.version,'0.8.1');
+  await tab.locator('#boardUpdate[data-complete]').waitFor();
+  assert.equal(await tab.locator('#updateTitle').innerText(),'更新完成');
+  assert.equal(await tab.locator('#projectLogo.has-update').count(),0);
+  await testShot('complete');
+  await button.click();
+  await tab.locator('#boardUpdate').waitFor({state:'hidden'});
+  await tab.locator('#updateAction:enabled').waitFor({state:'attached'});
   assert.equal(downloads,baseline+1,'manual install must reuse the verified package');
   assert.notEqual(after.token,initial.token);
   assert.equal(after.storageScope,initial.storageScope);

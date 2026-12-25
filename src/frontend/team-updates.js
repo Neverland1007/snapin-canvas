@@ -2,10 +2,58 @@ const $=id=>document.getElementById(id);
 const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 const interval=4*60*60*1000;
 
+// The static A3 frame and logo also work without WebGL. Do not load Three
+// on board startup or leave a render loop running behind a closed dialog.
+function bindOrbit(dialog){
+  const motion=matchMedia('(prefers-reduced-motion: reduce)');
+  let dispose,generation=0;
+  function stop(){
+    generation++;
+    dispose?.();
+    dispose=undefined;
+  }
+  function sync(){
+    stop();
+    if(!dialog.open||document.hidden||motion.matches)return;
+    const current=generation;
+    import('/assets/update-orbit.js').then(({mountOrbit})=>{
+      if(generation===current&&dialog.open&&!document.hidden&&!motion.matches)
+        dispose=mountOrbit($('updateOrbit'));
+    }).catch(()=>{/* Keep the static image when the renderer is unavailable. */});
+  }
+  dialog.addEventListener('close',()=>{if(!dialog.open)stop()});
+  document.addEventListener('visibilitychange',sync);
+  motion.addEventListener('change',sync);
+  window.addEventListener('pagehide',stop);
+  window.addEventListener('pageshow',e=>{if(e.persisted)sync()});
+  return ()=>{
+    dialog.showModal();
+    dialog.scrollTop=$('updateNotes').scrollTop=0;
+    sync();
+  };
+}
+
+function noteRow(note){
+  const li=document.createElement('li');
+  const path=/缩放|流畅|性能/.test(note)?
+    'M8 3H6a3 3 0 0 0-3 3v2m13-5h2a3 3 0 0 1 3 3v2M3 16v2a3 3 0 0 0 3 3h2m7-6 6 6M7 11a4 4 0 1 0 8 0 4 4 0 1 0-8 0':
+    /预览|看图/.test(note)?
+    'M7 3h10q4 0 4 4v10q0 4-4 4H7q-4 0-4-4V7q0-4 4-4ZM3 17l6-6 5 5 3-3 4 4M13 8a1.5 1.5 0 1 0 3 0 1.5 1.5 0 1 0-3 0':
+    'M3 7l9-5 9 5-9 5ZM3 12l9 5 9-5M3 17l9 5 9-5';
+  const icon=document.createElementNS('http://www.w3.org/2000/svg','svg');
+  icon.setAttribute('viewBox','0 0 24 24');
+  icon.setAttribute('aria-hidden','true');
+  icon.innerHTML='<path d="'+path+'" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"/>';
+  li.append(icon,document.createTextNode(note));
+  return li;
+}
+
 export function mountUpdates({api,info,save,project,waiting,notice}){
   const logo=$('projectLogo'),dialog=$('boardUpdate'),title=$('updateTitle'),message=$('updateMessage');
   const action=$('updateAction'),later=$('updateLater'),close=$('updateClose'),bar=$('updateProgress');
   const skip=$('updateSkip');
+  const openDialog=bindOrbit(dialog);
+  let complete=false;
   const client=crypto.randomUUID();
   const call=(method,params)=>api('update-'+method,{client,...params},false);
   let release,displayed,checking=false,installing=false,scheduled=false,events,lastCheck=0,lastNotice='';
@@ -26,15 +74,20 @@ export function mountUpdates({api,info,save,project,waiting,notice}){
     logo.classList.toggle('has-update',!!release&&!skipped);
     logo.title=release&&!skipped?'发现新版本 '+release.version:'版本与更新';
     logo.setAttribute('aria-label',logo.title);
-    title.textContent=release?(skipped?'已跳过此版本':'发现新版本'):checking?'正在检查更新…':'已是最新版本';
-    $('updateVersion').textContent=release?
-      'v'+info.version+'  →  v'+release.version+'　·　'+(release.size/1048576).toFixed(1)+' MB':
-      '当前版本 v'+info.version;
+    dialog.toggleAttribute('data-release',!!release&&!skipped);
+    dialog.toggleAttribute('data-complete',complete);
+    dialog.toggleAttribute('data-installing',installing);
+    action.style.removeProperty('--progress');
+    title.textContent=complete?'更新完成':release?(skipped?'已跳过此版本':'Snapin Canvas'):checking?'正在检查更新…':'已是最新版本';
+    const version=$('updateVersion');
+    if(release){
+      const target=document.createElement('strong');
+      target.textContent='v'+release.version;
+      version.replaceChildren('v'+info.version+'   →   ',target,'   ·   '+(release.size/1048576).toFixed(1)+' MB');
+    }else version.textContent=complete?'已更新至 Snapin Canvas '+info.version:'当前版本 v'+info.version;
     if(displayed!==release){
       displayed=release;
-      $('updateNotes').replaceChildren(...(release?.notes||[]).map(note=>{
-        const li=document.createElement('li');li.textContent=note;return li;
-      }));
+      $('updateNotes').replaceChildren(...(release?.notes||[]).map(noteRow));
     }
     skip.hidden=!release||installing||!canPrefetch;
     skip.disabled=checking||changing;
@@ -42,10 +95,9 @@ export function mountUpdates({api,info,save,project,waiting,notice}){
     later.textContent=scheduled?'取消等待':release&&!skipped?'稍后提醒':'关闭';
     close.disabled=later.disabled=changing||installing&&!scheduled;
     action.disabled=checking||installing||changing;
-    action.textContent=scheduled?'等待中…':installing?'正在更新…':skipped?'仍然更新':ready?'立即安装':release?'立即更新':'检查更新';
+    action.textContent=complete?'回到画板':scheduled?'等待中…':installing?'正在更新…':skipped?'仍然更新':ready?'立即安装':release?'立即更新':'检查更新';
     bar.hidden=true;
-    show(!release?'':skipped?'已停止提醒和预下载。下个版本仍会提醒。':
-      ready?'更新包已下载并校验，安装后将返回当前画板。':'更新后将自动返回当前画板，工程和素材会保留。');
+    show(complete?'画板已保存，可以继续创作了。':skipped?'已停止提醒和预下载。下个版本仍会提醒。':'');
   }
   function schedulePrefetch(delay=3000){
     clearTimeout(prefetchTimer);
@@ -84,7 +136,7 @@ export function mountUpdates({api,info,save,project,waiting,notice}){
     },delay);
   }
   async function check(manual=false){
-    if(checking||installing||changing)return;
+    if(checking||installing||changing||complete)return;
     checking=true;
     lastCheck=Date.now();
     render();
@@ -164,6 +216,7 @@ export function mountUpdates({api,info,save,project,waiting,notice}){
     let poll;
     try{
       const target={version:release.version};
+      action.textContent=ready?'正在校验…':'下载中…';
       show(ready?'正在校验并准备安装…':'正在下载更新…');
       bar.hidden=ready;
       bar.removeAttribute('value');
@@ -172,13 +225,17 @@ export function mountUpdates({api,info,save,project,waiting,notice}){
         if(!poll||result?.progress==null)return;
         bar.hidden=false;
         bar.value=result.progress;
-        show(bar.value===100?'正在验证并安装新版…':'正在下载更新　'+bar.value+'%');
+        action.textContent=bar.value===100?'正在校验…':'下载中  '+bar.value+'%';
+        action.style.setProperty('--progress',bar.value+'%');
+        show(bar.value===100?'正在验证并安装新版…':'正在下载更新包');
       };
       poll=setInterval(progress,350);
       const prepared=await call('prepare',target);
       ready=!!prepared.ready;
       clearInterval(poll);poll=null;
       bar.hidden=true;
+      action.style.removeProperty('--progress');
+      action.textContent='正在更新…';
       for(;;){
         let reason=await safeToUpdate();
         if(!reason){
@@ -217,9 +274,10 @@ export function mountUpdates({api,info,save,project,waiting,notice}){
       render();
       show(error.message||'更新未完成，请稍后重试。',true);
       action.textContent='重试';
-    }finally{clearInterval(poll)}
+    }finally{clearInterval(poll);poll=null}
   }
   function activate(){
+    if(complete)return dismiss();
     if(installing||checking)return;
     if(release)void install();
     else void check(true);
@@ -229,25 +287,32 @@ export function mountUpdates({api,info,save,project,waiting,notice}){
     scheduled=false;
     lastNotice='';
     dialog.close();
+    if(complete){
+      complete=false;
+      void check();
+    }
   }
   action.onclick=activate;
   close.onclick=later.onclick=dismiss;
   dialog.oncancel=e=>{e.preventDefault();dismiss()};
   logo.setAttribute('aria-haspopup','dialog');
   logo.onclick=()=>{
-    dialog.showModal();
+    openDialog();
     if(!installing&&!checking)void check(true);
   };
   if(info.attempt){
     try{
       if(sessionStorage.getItem('canvas-updated')===info.attempt){
-        notice('已更新至 v'+info.version);
         sessionStorage.removeItem('canvas-updated');
+        complete=true;
       }
     }catch{}
   }
   const refresh=()=>{if(!document.hidden&&Date.now()-lastCheck>=interval)void check()};
   document.addEventListener('visibilitychange',refresh);
   setInterval(refresh,60*1000);
-  void check();
+  if(complete){
+    render();
+    openDialog();
+  }else void check();
 }

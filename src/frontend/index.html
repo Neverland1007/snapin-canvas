@@ -338,21 +338,23 @@
   </form>
   <p id="promptCategoryConfirmStatus" role="status" hidden></p>
 </dialog>
-<dialog id="boardUpdate" aria-labelledby="updateTitle" aria-describedby="updateVersion">
-  <div class="update-brand">
-    <img src="assets/project-logo-still.svg" width="30" height="30" alt="">
-    Snapin Canvas
-    <button type="button" id="updateClose" aria-label="关闭更新"><img src="assets/settings/close.svg" width="14" height="14" alt=""></button>
-  </div>
-  <h2 id="updateTitle">检查更新</h2>
-  <p id="updateVersion"></p>
-  <ul id="updateNotes"></ul>
-  <progress id="updateProgress" max="100" aria-label="下载进度" hidden></progress>
-  <p id="updateMessage" role="status"></p>
-  <div class="update-actions">
-    <button type="button" id="updateSkip" hidden>跳过此版本</button>
-    <button type="button" id="updateLater">稍后提醒</button>
-    <button type="button" id="updateAction">检查更新</button>
+<dialog id="boardUpdate" aria-labelledby="updateTitle" aria-describedby="updateVersion updateMessage">
+  <div class="update-sky" aria-hidden="true"><div id="updateOrbit"></div><span></span></div>
+  <button type="button" id="updateClose" aria-label="关闭更新"><img src="assets/settings/close.svg" width="14" height="14" alt=""></button>
+  <div class="update-body">
+    <svg class="update-done" width="44" height="44" viewBox="0 0 44 44" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="22" cy="22" r="21"/><path d="m13 22 6 6 12-12"/></svg>
+    <h2 id="updateTitle">检查更新</h2>
+    <p id="updateVersion"></p>
+    <ul id="updateNotes"></ul>
+    <p id="updateMessage" role="status"></p>
+    <progress id="updateProgress" max="100" aria-label="下载进度" hidden></progress>
+    <div class="update-actions">
+      <button type="button" id="updateAction">检查更新</button>
+      <div class="update-secondary">
+        <button type="button" id="updateLater">稍后提醒</button>
+        <button type="button" id="updateSkip" hidden>跳过此版本</button>
+      </div>
+    </div>
   </div>
 </dialog>
 <div id="toast" role="status" aria-live="polite"></div>

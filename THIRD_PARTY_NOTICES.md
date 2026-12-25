@@ -11,6 +11,7 @@
 | Markdown 消息渲染 | markdown-it、entities、linkify-it、mdurl、punycode.js、uc.micro | [各组件许可和版权声明](assets/reply-markdown-LICENSE.txt) |
 | Pinterest 视频播放 | hls.js 及其引用的 video.js 代码 | [版权声明](assets/pin-hls.LICENSE) · [Apache-2.0 全文](assets/Apache-2.0.txt) |
 | 教练面板字体 | Noto Sans SC | [SIL Open Font License 1.1](assets/coach/noto/LICENSE) |
+| 团队更新面板 | three.js，场景改编自提供的 Asteroid Belt Planet | [three.js MIT](assets/update-orbit-LICENSE.txt) |
 
 ## 图片、视频和品牌
 
