@@ -140,18 +140,20 @@ export function mountUpdates({api,info,save,project,waiting,notice}){
       show(bar.value===100?'正在验证并安装新版…':(size*bar.position).toFixed(1)+' MB  /  '+size.toFixed(1)+' MB');
     }
   }
-  function render(){
+  function render({checkFailed=false}={}){
     logo.classList.toggle('has-update',!!release&&!skipped);
     logo.title=release&&!skipped?'发现新版本 '+release.version:'版本与更新';
     logo.setAttribute('aria-label',logo.title);
     dialog.toggleAttribute('data-release',!!release&&!skipped);
+    dialog.toggleAttribute('data-check-only',!release&&!complete);
     dialog.toggleAttribute('data-complete',complete);
     dialog.toggleAttribute('data-installing',installing);
     dialog.removeAttribute('data-prefetch');
     action.removeAttribute('title');
     if(installing&&ready)action.style.setProperty('--progress',1);
     else action.style.removeProperty('--progress');
-    title.textContent=complete?'更新完成':release?(skipped?'已跳过此版本':'Snapin Canvas'):checking?'正在检查更新…':'已是最新版本';
+    const checkTitle=checking?'正在检查更新…':checkFailed?'暂时无法确认最新版本':'已是最新版本';
+    title.textContent=complete?'更新完成':release?(skipped?'已跳过此版本':'Snapin Canvas'):checkTitle;
     const version=$('updateVersion');
     if(release){
       const target=document.createElement('strong');
@@ -162,10 +164,12 @@ export function mountUpdates({api,info,save,project,waiting,notice}){
     skip.hidden=!release||installing||!canPrefetch;
     skip.disabled=checking||changing;
     skip.textContent=skipped?'恢复提醒':'跳过此版本';
-    later.textContent=scheduled?'取消等待':release&&!skipped?'稍后提醒':'关闭';
+    later.hidden=!scheduled&&(!release||skipped);
+    later.textContent=scheduled?'取消等待':'稍后提醒';
     close.disabled=later.disabled=changing||installing&&!scheduled;
     action.disabled=checking||installing||changing;
-    label.textContent=complete?'回到画板':scheduled?'等待中…':installing?'正在更新…':skipped?'仍然更新':ready?'立即安装':release?'立即更新':'检查更新';
+    const checkAction=checkFailed?'重新检查':'检查更新';
+    label.textContent=complete?'回到画板':scheduled?'等待中…':installing?'正在更新…':skipped?'仍然更新':ready?'立即安装':release?'立即更新':checkAction;
     bar.hidden=true;
     show(complete?'画板已保存，可以继续创作了。':skipped?'已停止提醒和预下载。下个版本仍会提醒。':'');
   }
@@ -226,10 +230,7 @@ export function mountUpdates({api,info,save,project,waiting,notice}){
     }catch{
       checking=false;
       release=null;skipped=ready=false;
-      render();
-      title.textContent='暂时无法检查更新';
-      show('未能获取已验证的版本信息，请稍后重试。',true);
-      label.textContent='重新检查';
+      render({checkFailed:true});
     }
   }
   skip.onclick=async()=>{
