@@ -183,7 +183,13 @@ export function distribution(config,root){
       }
       signal.throwIfAborted();
       const name='team-v'+release.version+'/canvas.gz';
-      const data=await download(config.base+name,release.size,p=>{job.progress=p},signal);
+      const data=await download(config.base+name,release.size,p=>{job.progress=p},signal).catch(error=>{
+        signal.throwIfAborted();
+        if(error.name==='TimeoutError')throw Error('更新包下载超时',{cause:error});
+        // Both fetch and an interrupted response stream reject with TypeError.
+        if(error instanceof TypeError)throw Error('更新包下载中断',{cause:error});
+        throw error;
+      });
       signal.throwIfAborted();
       if(data.length!==release.size||digest(data)!==release.sha256)throw Error('更新包完整性校验失败');
       await atomicWrite(root,'update.gz',data);

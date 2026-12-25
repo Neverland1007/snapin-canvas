@@ -25,7 +25,7 @@ const feed=createServer((req,res)=>{
     if(holdDownload){
       const half=Math.ceil(payload.length/2);
       res.write(payload.subarray(0,half));
-      holdDownload.resolve(()=>res.end(payload.subarray(half)));
+      holdDownload.resolve((interrupt=false)=>interrupt?res.destroy():res.end(payload.subarray(half)));
       return;
     }
     return res.end(payload);
@@ -204,6 +204,27 @@ try{
   assert(await tab.locator('#boardUpdate').evaluate(el=>el.scrollWidth<=el.clientWidth));
   await testShot('narrow');
   await tab.keyboard.press('Escape');
+  const richNotes=['【新增】沉浸式看图｜双击放大，左右切换同组图片。','【优化】大画板缩放更流畅｜优先加载视野内的图片，减少等待。','【修复】编辑后保留画面位置｜退出编辑器时，回到原来的缩放比例。'];
+  envelope=signed(payload,'0.8.1',richNotes,key);
+  await tab.setViewportSize({width:1100,height:720});
+  await clickLogo();
+  await tab.locator('#updateNotes strong').last().waitFor();
+  const fits=()=>tab.locator('#updateNotes').evaluate(el=>el.scrollHeight<=el.clientHeight&&
+    el.lastElementChild.getBoundingClientRect().bottom<=el.getBoundingClientRect().bottom+1);
+  assert(await fits(),'all three title/description pairs fit without scrolling');
+  assert(await tab.locator('#updateMore').isHidden());
+  await testShot('three-rich');
+  await tab.setViewportSize({width:320,height:568});
+  assert(await fits(),'small windows should not scroll through blank padding');
+  await tab.setViewportSize({width:320,height:400});
+  await tab.locator('#updateMore').click();
+  assert.equal(await tab.locator('#updateList li').count(),3);
+  await tab.locator('#updateBack').click();
+  await tab.setViewportSize({width:1100,height:720});
+  await tab.locator('#updateMore').waitFor({state:'hidden'});
+  assert(await fits());
+  await tab.keyboard.press('Escape');
+  await tab.setViewportSize({width:355,height:590});
   envelope=signed(payload,'0.8.1',['【新增】看图｜<img onerror="bad">','更新说明'.repeat(100),...notes,...notes,...notes],key);
   await tab.emulateMedia({reducedMotion:'reduce'});
   await clickLogo();
@@ -224,7 +245,17 @@ try{
   await tab.keyboard.press('Escape');
   envelope=valid;
   await tab.setViewportSize({width:1100,height:720});
+  holdDownload=Promise.withResolvers();
   await clickLogo();
+  await button.click();
+  await button.filter({hasText:/下载中.*50%/}).waitFor();
+  const interrupt=await holdDownload.promise;
+  holdDownload=null;
+  interrupt(true);
+  await button.filter({hasText:'重新下载'}).waitFor();
+  assert.equal(await tab.locator('#updateTitle').innerText(),'更新包下载中断');
+  assert.equal(await tab.locator('#updateMessage').textContent(),'');
+  assert.equal((await current()).version,'0.8.0');
   await button.click();await msg(/校验失败/);
   assert.equal((await current()).version,'0.8.0');
   payload=good;

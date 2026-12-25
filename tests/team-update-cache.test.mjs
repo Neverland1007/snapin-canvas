@@ -124,6 +124,25 @@ test('预下载进行中点击安装接续原请求，跳过不抢占已确认�
   assert.equal(app.take().version,'0.8.1');
 });
 
+test('更新包传输中断时不写入残包，重试后可重新安装',async t=>{
+  const {cache,channel,launch}=await fixture(t);
+  const app=launch();
+  await app.query('check');
+  channel.gate=Promise.withResolvers();
+  const failed=assert.rejects(app.query('prepare'),/更新包下载中断/);
+  const response=await channel.gate.promise;
+  response.writeHead(200,{'Content-Length':channel.bytes.length});
+  response.write(channel.bytes.subarray(0,Math.floor(channel.bytes.length/2)));
+  response.destroy();
+  await failed;
+  await assert.rejects(readFile(cache),{code:'ENOENT'});
+  assert.throws(app.take,/请先下载/);
+  channel.gate=null;
+  assert.equal((await app.query('prepare')).ready,true);
+  assert.deepEqual(await readFile(cache),channel.bytes);
+  assert.equal(channel.hits,2);
+});
+
 test('安装前重新验包，损坏缓存不执行且重新下载，已撤换的版本不能切换',async t=>{
   const {cache,channel,launch,publish}=await fixture(t);
   const app=launch();

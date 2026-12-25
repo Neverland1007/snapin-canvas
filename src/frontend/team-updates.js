@@ -20,6 +20,15 @@ function parseNote(text){
 function bindNotes(dialog,motion){
   const notes=$('updateNotes'),more=$('updateMore'),details=$('updateDetails'),list=$('updateList');
   let previous='';
+  // Measure untransformed rows. Include the space taken by the link itself
+  // so resizing back to a taller window can hide it again.
+  const fitNotes=()=>{
+    const last=notes.lastElementChild;
+    if(!last||dialog.hasAttribute('data-many')||!notes.offsetHeight)return;
+    more.hidden=last.offsetTop+last.offsetHeight<=notes.clientHeight+more.offsetHeight;
+  };
+  const resize=new ResizeObserver(fitNotes);
+  resize.observe(notes);
   function expand(show){
     details.hidden=!show;
     $('updateSummary').hidden=show;
@@ -63,8 +72,9 @@ function bindNotes(dialog,motion){
         }
         notes.append(row);
       }
-      if(!long)return;
+      if(!items.length)return;
       more.textContent='查看全部 '+items.length+' 项更新';
+      fitNotes();
       $('updateCount').textContent=items.length+' 项';
       for(const name of ['新增','优化','修复','其他']){
         const group=parsed.filter(n=>n.category===name);
@@ -340,6 +350,13 @@ export function mountUpdates({api,info,save,project,waiting,notice}){
       installing=scheduled=false;
       ready=false;
       render();
+      // Older launchers pass the original fetch error through to the panel.
+      if(poll&&['更新包下载中断','更新包下载超时','terminated','fetch failed'].includes(error.message)){
+        notes.back();
+        title.textContent=error.message==='更新包下载超时'?'更新包下载超时':'更新包下载中断';
+        label.textContent='重新下载';
+        return;
+      }
       show(error.message||'更新未完成，请稍后重试。',true);
       label.textContent='重试';
     }finally{clearInterval(poll);poll=null}

@@ -27,6 +27,13 @@ header {height:var(--board-header-height);padding:0 38px 0 24px;display:flex;ali
 }
 #boardUpdate[open],#updateSummary,#updateDetails,#boardUpdate .update-body{display:flex;flex-direction:column}
 #boardUpdate[data-many]{height:628px}
+/* Grow the short summary with its text, up to the full release panel size. */
+#boardUpdate:not([data-many]):has(#updateNotes li){
+  height:fit-content;min-height:min(536px,100dvh - 28px);max-height:min(628px,100dvh - 28px);
+}
+#boardUpdate:not([data-many]) :is(#updateSummary,.update-body,#updateNotes){flex-basis:auto}
+#boardUpdate:not([data-many]) #updateNotes{position:relative}
+#boardUpdate:not([data-many]):has(#updateNotes strong) .update-body{padding-bottom:32px}
 #boardUpdate[data-check-only]{height:fit-content}
 #boardUpdate[data-check-only] #updateSummary,#boardUpdate[data-check-only] .update-body{flex:none;min-height:0}
 #boardUpdate[data-check-only] .update-body{padding-bottom:32px}
@@ -149,6 +156,7 @@ header {height:var(--board-header-height);padding:0 38px 0 24px;display:flex;ali
   #boardUpdate .update-secondary button{padding-inline:12px}
 }
 @media(max-height:650px){
+  #boardUpdate:not([data-many]):has(#updateNotes strong) #updateNotes{margin-top:14px;gap:12px}
   #boardUpdate[data-many] .update-sky{width:clamp(0px,calc((100dvh - 434px)*1.93),100%);align-self:center}
   #boardUpdate[data-many] .update-body{margin-top:0}
   #boardUpdate[data-many] #updateNotes{margin-top:10px;gap:8px}
