@@ -71,6 +71,7 @@ export function largeExpansionService({base,uploads,referenceFiles}){
     });
   }
   return {
+    busy:()=>pending.size>0,
     preview,
     upscale({key,scale},signal){
       if(typeof key!=='string'||!key||![2,4].includes(scale))throw Error('请选择图片和放大倍率。');

@@ -1,0 +1,73 @@
+name: Team release
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: '团队版版本号（如 0.8.0）'
+        required: true
+        type: string
+      notes:
+        description: '更新说明，换行分隔'
+        type: string
+        required: true
+      publish:
+        description: '公开发布团队包并更新团队频道'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: team-release
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - run: npm ci --ignore-scripts
+      - run: npm test
+      - run: node node_modules/playwright-core/cli.js install chromium
+      - run: node tests/team-updates-smoke.mjs
+      - name: Validate release inputs with an ephemeral key
+        env:
+          TEAM_VERSION: ${{ inputs.version }}
+          TEAM_NOTES: ${{ inputs.notes }}
+        run: |
+          node scripts/team/package.mjs --preview
+          unzip -tq dist/team/Snapin-Canvas-Team-*.zip
+  publish:
+    if: inputs.publish && github.ref == 'refs/heads/main'
+    needs: verify
+    runs-on: macos-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    environment: team-release
+    env:
+      TEAM_VERSION: ${{ inputs.version }}
+      TEAM_NOTES: ${{ inputs.notes }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - run: npm ci --ignore-scripts
+      - name: Sign team package
+        env:
+          TEAM_SIGNING_KEY: ${{ secrets.TEAM_SIGNING_KEY }}
+        run: node scripts/team/package.mjs
+      - name: Upload versioned assets, then advance team channel
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/team/publish.sh

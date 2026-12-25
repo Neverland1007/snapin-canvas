@@ -1,0 +1,25 @@
+{
+  "name": "project-canvas",
+  "description": "从 Codex 打开本机多对话画布，在画布中组织会话、图片和文件。",
+  "skills": "./skills/",
+  "mcpServers": "./.mcp.json",
+  "requires_local_executor": true,
+  "interface": {
+    "displayName": "项目画布",
+    "shortDescription": "从 Codex 打开本机多对话画布",
+    "longDescription": "把 Codex 对话、图片和文件放到一张可平移缩放的画布。支持项目切换、图片标注评论和从节点继续对话。团队版从空白工程开始，工程和导入素材保存在当前用户的 Mac。",
+    "developerName": "项目画布团队",
+    "category": "Productivity",
+    "capabilities": [
+      "Interactive",
+      "Read",
+      "Write"
+    ],
+    "defaultPrompt": [
+      "打开项目画布"
+    ],
+    "brandColor": "#1b1b1b",
+    "logo": "./assets/project-logo-still.svg",
+    "composerIcon": "./assets/project-logo-still.svg"
+  }
+}

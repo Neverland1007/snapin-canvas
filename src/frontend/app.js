@@ -69,7 +69,7 @@ const activeKey='codex-canvas.last-project';
 const migrationKey='codex-canvas.shared-projects.v1';
 const pageUrl=new URL(location.href);
 let busy=false,session='',timer,searchSeq=0;
-let storageScope,preferencePrefix;
+let storageScope,preferencePrefix,managedBoard;
 let imageEvents=null;
 let activityTimer=0,lastActivitySweep=0,activityPolling=false,activityRequested=false;
 const activityHistoryRefresh=new WeakSet();
@@ -88,7 +88,7 @@ pageUrl.searchParams.delete('pinterestSession');
 try{
   const requested=pageUrl.searchParams.get('project');
   const {memberMode,legacyPreferences}=await connectBoard();
-  const teamBuild=memberMode||document.documentElement.dataset.canvasBuild==='team';
+  const teamBuild=managedBoard||memberMode||document.documentElement.dataset.canvasBuild==='team';
   preferencePrefix=legacyPreferences&&!teamBuild?'':storageScope+'.';
   const migrated=teamBuild?null:await migrateProjects(requested);
   const library=await api('project-list',{});
@@ -97,7 +97,8 @@ try{
   let loaded=library.entries.some(p=>p.id===preferred)?(await api('project-read',{id:preferred,imageSizes:true})).project:null;
   const unavailable=Boolean(requested&&!loaded);
   if(!loaded){
-    if(!library.entries.length)await api('project-ensure',{id:'default',name:teamBuild?'未命名项目':'春游海报',board:structuredClone(seed)});
+    if(!library.entries.length)await api('project-ensure',{id:'default',name:teamBuild?'未命名项目':'春游海报',
+      board:managedBoard?{lanes:[],positions:{},selected:[],parent:null,engine:'real',prompt:'',last:null,camera:{x:60,y:75,z:1}}:structuredClone(seed)});
     loaded=(await api('project-read',{id:library.active,imageSizes:true})).project;
   }
   projectMeta=loaded.meta;projectId=projectMeta.id;state=loaded.board;projectAssetTimes=loaded.assetFileTimes||{};
@@ -250,6 +251,9 @@ async function connectBoard(){
   const scope=info.storageScope||'';
   if(storageScope!==undefined&&scope!==storageScope)
     throw Error('本地画布已切换数据目录。请重新打开画布。');
+  if(managedBoard&&(info.version!==managedBoard.version||info.instance!==managedBoard.instance))
+    throw Error('团队版已更新，请重新打开画板。');
+  if(storageScope===undefined&&info.teamUpdates)managedBoard=info;
   storageScope=scope;
   session=info.token;
   return info;
@@ -7083,3 +7087,25 @@ async function openBoard(){
 }
 startCoach();
 openBoard();
+if(managedBoard){
+  const {mountUpdates}=await import('./team-updates.js');
+  mountUpdates({api,notice,info:managedBoard,project:()=>({project:projectId,revision:projectMeta.revision}),
+    save:async()=>{
+      flushScheduledSave();
+      if(saving)await saving;
+      return !saving&&!saveError&&!cameraSaveTimer&&!promptSaveTimer;
+    },
+    waiting:()=>{
+      if(textDraft||!nameEdit.hidden)return '请先完成当前文字编辑';
+      for(const [id,draft] of clarificationDrafts){
+        if(!draft.submitted&&draft.answers.some(Boolean)&&findNode(id)?.node.clarification?.status==='open')
+          return '请先处理尚未提交的回答';
+      }
+      if($('voiceInput').getAttribute('aria-pressed')==='true')return '请先完成语音输入';
+      if(busy||switching||gesture||assetLoads||loadingAttachments.has(state.draft)||sweeping||readyLanes.size||
+        state.lanes.some(l=>activeShareImports.has(l)||historyJobs.has(l)||composingTurns.has(l)||
+          conversationRunning(l)||l.pendingText||l.queued?.length))return '正在等待画板任务完成';
+      return '';
+    }
+  });
+}

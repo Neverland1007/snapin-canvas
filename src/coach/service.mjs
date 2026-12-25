@@ -432,7 +432,7 @@ export function coachService(projectDir,root,{infer=runCoach,reviewer=infer===ru
     });
     throw Error('未知复盘操作');
   }
-  return {handle,install:report=>serialize(()=>publish(report)),remove:id=>serialize(async()=>{
+  return {handle,busy:()=>jobs.size>0,install:report=>serialize(()=>publish(report)),remove:id=>serialize(async()=>{
     if(typeof id!=='string'||!/^(?:default|[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12})$/.test(id))throw Error('工程编号无效');
     stop(id);indexes.delete(id);
     await rm(dir(id),{recursive:true,force:true});

@@ -161,5 +161,5 @@ export function imageService({vault,records,storeImage,uploads,notify,request=re
       }finally{rendering.delete(turnId)}
     });
   }
-  return {settings,prepare,startedAt:turnId=>rendering.get(turnId)};
+  return {settings,prepare,busy:()=>rendering.size>0,startedAt:turnId=>rendering.get(turnId)};
 }

@@ -338,5 +338,21 @@
   </form>
   <p id="promptCategoryConfirmStatus" role="status" hidden></p>
 </dialog>
+<dialog id="boardUpdate" aria-labelledby="updateTitle" aria-describedby="updateVersion">
+  <div class="update-brand">
+    <img src="assets/project-logo-still.svg" width="30" height="30" alt="">
+    Snapin Canvas
+    <button type="button" id="updateClose" aria-label="关闭更新"><img src="assets/settings/close.svg" width="14" height="14" alt=""></button>
+  </div>
+  <h2 id="updateTitle">检查更新</h2>
+  <p id="updateVersion"></p>
+  <ul id="updateNotes"></ul>
+  <progress id="updateProgress" max="100" aria-label="下载进度" hidden></progress>
+  <p id="updateMessage" role="status"></p>
+  <div class="update-actions">
+    <button type="button" id="updateLater">稍后提醒</button>
+    <button type="button" id="updateAction">检查更新</button>
+  </div>
+</dialog>
 <div id="toast" role="status" aria-live="polite"></div>
 <script type="module" src="src/frontend/app.js"></script><script type="module" src="assets/bot-avatar.js"></script></body></html>

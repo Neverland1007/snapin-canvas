@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "project-canvas": {
+      "command": "/bin/bash",
+      "args": [
+        "./scripts/run-node.sh",
+        "./scripts/mcp.mjs"
+      ],
+      "cwd": "."
+    }
+  }
+}

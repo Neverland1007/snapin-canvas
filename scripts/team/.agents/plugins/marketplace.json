@@ -1,0 +1,20 @@
+{
+  "name": "project-canvas-team",
+  "interface": {
+    "displayName": "项目画布 · 团队试用"
+  },
+  "plugins": [
+    {
+      "name": "project-canvas",
+      "source": {
+        "source": "local",
+        "path": "./plugins/project-canvas"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Productivity"
+    }
+  ]
+}

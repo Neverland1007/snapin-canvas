@@ -21,6 +21,7 @@ import {boardImages} from './board-images.mjs';
 import {collectProjectAssets} from '../components/project-assets.mjs';
 import {coachService} from '../coach/service.mjs';
 import {boardStorage} from '../coach/profile.mjs';
+import {busyWriter,teamUpdates} from './team-updates.mjs';
 import {imageService,keychain,sunburstNode} from './sunburst.mjs';
 import {dispatchNote,serverName,toolName} from './sunburst-tool.mjs';
 import {generationRecords,legacyGeneration,recoverRedo,redoGeneration,redoRange} from './generation-redo.mjs';
@@ -198,6 +199,7 @@ const pages = new Map([
 ]);
 // Only these modules are served to browsers. Keep prior URLs for open tabs.
 const browserModules = new Set([
+  'src/frontend/team-updates.js',
   'src/frontend/app.js', 'src/frontend/projects.js', 'src/frontend/prompt-library.js','src/frontend/sunburst.js',
   'src/components/plug-connect.js', 'src/components/composer-tools.js', 'src/components/skill-picker.js',
   'src/components/file-types.mjs', 'src/components/prompt-data.mjs', 'src/components/project-cover.mjs', 'src/components/project-assets.mjs',
@@ -1263,11 +1265,18 @@ async function submitClarification({id,turnId,itemId,answers,requestId}){
     clarificationSending.delete(id);
   }
 }
+const updates=teamUpdates({base,port,storageScope,storedProjects,
+  closeEvents:()=>{for(const stream of imageSubscribers)stream.end();},
+  busy:()=>busyWriter(writers)||clarificationSending.size||sunburst.busy()||largeImages.busy()||coach.busy()});
 const server=http.createServer(async(req,res)=>{
+  let release;
   const json=(data,status=200)=>{res.writeHead(status,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end(JSON.stringify(data));};
   if(req.headers.host!==new URL(origin).host || (req.headers.origin && req.headers.origin!==origin)) return json({error:'仅限本地画布'},403);
   try {
     const url=new URL(req.url,origin);
+    if(updates?.locked())return json({error:'画板正在切换版本'},503);
+    if(updates&&req.method==='GET'&&url.pathname==='/api/update-client')
+      return updates.watch(req,res,url.searchParams.get('client'));
     if(req.method==='GET'&&url.pathname==='/api/image-events'){
       if(req.headers['sec-fetch-site']==='cross-site'||req.headers.accept!=='text/event-stream')return json({error:'仅限本地画布'},403);
       res.writeHead(200,{'Content-Type':'text/event-stream','Cache-Control':'no-store'});
@@ -1276,10 +1285,16 @@ const server=http.createServer(async(req,res)=>{
       res.on('close',()=>imageSubscribers.delete(res));
       return;
     }
-    if(req.method==='GET' && url.pathname==='/api/session') return json({token,storageScope,memberMode,legacyPreferences,...(process.env.BOARD_INSTANCE?{instance:process.env.BOARD_INSTANCE}:{})});
+    if(req.method==='GET' && url.pathname==='/api/session') return json({token,storageScope,memberMode,legacyPreferences,...(process.env.BOARD_INSTANCE?{instance:process.env.BOARD_INSTANCE}:{}),...updates?.session()});
     if(req.method==='GET' && url.pathname==='/api/version') return json(await canvasVersion());
     if(req.method==='POST' && url.pathname.startsWith('/api/')){
       if(req.headers['x-board-token']!==token) return json({error:'请刷新页面重新连接'},403);
+      const action=url.pathname.match(/^\/api\/update-(check|prepare|progress|status|apply)$/)?.[1];
+      if(updates&&action){
+        if(req.headers.origin!==origin)return json({error:'仅限画板内操作'},403);
+        return json(await updates.handle(action,await readBody(req,4096),res));
+      }
+      release=updates?.track(res);
       if(url.pathname==='/api/sunburst-key'){
         const input=await readBody(req,4096).catch(()=>null);
         if(!input)return json({error:'设置请求格式无效。'},400);
@@ -1501,6 +1516,7 @@ const server=http.createServer(async(req,res)=>{
       return json({error:'接口不存在'},404);
     }
     if(req.method!=='GET') return json({error:'不支持该操作'},405);
+    release=updates?.track(res);
     if(url.pathname.startsWith('/artifacts/')&&url.searchParams.has('view')){
       const name=artifactFilename(url.pathname),view=url.searchParams.get('view');
       if(!name||filePreviewKind(path.extname(name).slice(1))!=='document'||!['cover','pages','page'].includes(view))throw Error('文档预览请求无效');
@@ -1543,9 +1559,11 @@ const server=http.createServer(async(req,res)=>{
     const data=await fs.readFile(file);
     res.writeHead(200,{'Content-Type':mime[path.extname(file).toLowerCase()]||'application/octet-stream','X-Content-Type-Options':'nosniff','Cache-Control':'no-cache','Referrer-Policy':'no-referrer','X-Frame-Options':'SAMEORIGIN'});res.end(data);
   }catch(e){json({error:e.message},e.status===409?409:400);}
+  finally{release?.();}
 });
 server.on('error',e=>{console.error(e.message);process.exit(1);});
-server.listen(port,'127.0.0.1',()=>{
+if(updates)await updates.start(server);
+else server.listen(port,'127.0.0.1',()=>{
   console.log('Snapin Canvas '+origin);
   void predictions.warmup();
 });
