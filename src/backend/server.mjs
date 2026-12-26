@@ -1,4 +1,5 @@
 import http from 'node:http';
+import {threadTitle as newThreadTitle} from '../components/thread-title.mjs';
 import { spawn, execFile } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { randomUUID, createHash } from 'node:crypto';
@@ -199,7 +200,7 @@ const pages = new Map([
 ]);
 // Only these modules are served to browsers. Keep prior URLs for open tabs.
 const browserModules = new Set([
-  'src/frontend/team-updates.js','src/frontend/update-motion.js',
+  'src/frontend/team-updates.js','src/frontend/update-motion.js','src/frontend/image-lens.js',
   'src/frontend/app.js', 'src/frontend/projects.js', 'src/frontend/prompt-library.js','src/frontend/sunburst.js',
   'src/components/plug-connect.js', 'src/components/composer-tools.js', 'src/components/skill-picker.js',
   'src/components/file-types.mjs', 'src/components/prompt-data.mjs', 'src/components/project-cover.mjs', 'src/components/project-assets.mjs',
@@ -478,36 +479,55 @@ async function recoverInputs(threadId,missing,metadata){
   }
   if(!wanted.size)return;
   const stream=createReadStream(file,{encoding:'utf8'}),lines=createInterface({input:stream,crlfDelay:Infinity});
+  async function recoverMessage(b,fallbackTurn){
+    if(b?.type!=='message'||b.role!=='user'||!Array.isArray(b.content))return;
+    const turn=b.internal_chat_message_metadata_passthrough?.turn_id||fallbackTurn;
+    const entries=wanted.get(turn);if(!turn||!entries)return;
+    const images=b.content.filter(c=>c.type==='input_image');
+    let ordinal=0;
+    for(const [i,c] of b.content.entries()){
+      if(c.type!=='input_image')continue;
+      const slot=ordinal++,tag=b.content[i-1]?.text?.trim();
+      const source=tag?.match(/^<image\b[^>]*?\bpath="([^"]+)"[^>]*>$/)?.[1];
+      for(const e of entries){
+        if(e.node.assets.length)continue;
+        const sameItem=b.id===e.itemId||b.id==='msg_'+e.itemId;
+        if(source&&e.input.path?source!==e.input.path:
+          !(sameItem&&images.length===e.count&&slot===e.ordinal))continue;
+        try{
+          const asset=await inlineImage(c.image_url);
+          e.node.assets=[asset];e.node.reply='';recoveredInputs.set(e.key,asset);missedInputs.delete(e.key);
+        }catch{}
+      }
+    }
+    if(entries.every(e=>e.node.assets.length))wanted.delete(turn);
+  }
   let currentTurn='';
   try{
     for await(const line of lines){
       const head=line.slice(0,480);
-      if(!head.includes('"turn_context"')&&!head.includes('"task_started"')&&
+      // Compacted history can be the only remaining copy of a pasted screenshot.
+      // Skip unrelated large records and never assign them the surrounding turn.
+      const compacted=/"type"\s*:\s*"compacted"/.test(head);
+      if(compacted){
+        let relevant=false;
+        for(const match of line.matchAll(/"turn_id"\s*:\s*"([^"]+)"/g)){
+          if(wanted.has(match[1])){relevant=true;break;}
+        }
+        if(!relevant)continue;
+      }
+      if(!compacted&&!head.includes('"turn_context"')&&!head.includes('"task_started"')&&
         !(head.includes('"response_item"')&&head.includes('"message"')&&head.includes('"user"')))continue;
       let row;try{row=JSON.parse(line);}catch{continue;}
       const b=row.payload;
       if(row.type==='turn_context'||(row.type==='event_msg'&&b?.type==='task_started')){currentTurn=b.turn_id;continue;}
-      if(row.type!=='response_item'||b?.type!=='message'||b.role!=='user'||!Array.isArray(b.content))continue;
-      const turn=b.internal_chat_message_metadata_passthrough?.turn_id||currentTurn;
-      const entries=wanted.get(turn);if(!entries)continue;
-      const images=b.content.filter(c=>c.type==='input_image');
-      let ordinal=0;
-      for(const [i,c] of b.content.entries()){
-        if(c.type!=='input_image')continue;
-        const slot=ordinal++,tag=b.content[i-1]?.text?.trim();
-        const source=tag?.match(/^<image\b[^>]*?\bpath="([^"]+)"[^>]*>$/)?.[1];
-        for(const e of entries){
-          if(e.node.assets.length)continue;
-          const sameItem=b.id===e.itemId||b.id==='msg_'+e.itemId;
-          if(source&&e.input.path?source!==e.input.path:
-            !(sameItem&&images.length===e.count&&slot===e.ordinal))continue;
-          try{
-            const asset=await inlineImage(c.image_url);
-            e.node.assets=[asset];e.node.reply='';recoveredInputs.set(e.key,asset);missedInputs.delete(e.key);
-          }catch{}
+      if(row.type==='response_item')await recoverMessage(b,currentTurn);
+      if(row.type==='compacted'&&Array.isArray(b?.replacement_history)){
+        for(const item of b.replacement_history){
+          if(!wanted.size)break;
+          if(wanted.has(item?.internal_chat_message_metadata_passthrough?.turn_id))await recoverMessage(item);
         }
       }
-      if(entries.every(e=>e.node.assets.length))wanted.delete(turn);
       if(!wanted.size)break;
     }
   }finally{lines.close();stream.destroy();}
@@ -1089,7 +1109,7 @@ async function submitTurn(body,textMode,prepareOnly=false) {
       const imageSkill=!apiImage&&!skills.length&&await optionalImageMetadata(bundledImageSkill(thread.cwd),null);
       const dispatch=apiImage?apiPrompt:imageSkill?imageDispatchNote+[fileContext,textContext,body.prompt.trim()].filter(Boolean).join('\n\n'):text;
       histories.forget(body.redo.threadId);
-      return await redoGeneration({writer,body,records:generationStore,
+      const result=await redoGeneration({writer,body,records:generationStore,
         hasQueuedInput:async id=>Boolean((await queueFingerprints(id))?.length),
         input:[{type:'text',text:dispatch},...skills,...mentions,...(imageSkill?[imageSkill]:[]),...files.map(path=>({type:'localImage',path}))],
         verifySource:async()=>{
@@ -1099,6 +1119,11 @@ async function submitTurn(body,textMode,prepareOnly=false) {
           return await generationStore.read('input',body.redo.threadId,body.redo.turnId)||target.filter(n=>n.kind==='inputText'||n.kind==='inputImage');
         },
         saveInput:r=>generationStore.write(body.snapshot,'input',r.id,r.turnId)});
+      if(body.redo.mode==='branch'&&result.id!==body.redo.threadId){
+        const name=newThreadTitle(body.prompt,'redo');
+        await writer.call('thread/name/set',{threadId:result.id,name}).then(()=>{result.name=name;},()=>{});
+      }
+      return result;
     }finally{writer.submitting=false;writer.releaseWhenIdle();}
   }
   if(prepareOnly)return {message:desktopMessage(text,'',files,skills)};
@@ -1198,7 +1223,7 @@ async function submitTurn(body,textMode,prepareOnly=false) {
       catch(e){delivery.goalWarning='消息已发送，但未能设置持续目标：'+e.message;}
     }
     if(continuing)return delivery;
-    const name=(body.parent?'画布分支 · ':'画布 · ')+Array.from(body.prompt.trim().replace(/\s+/g,' ')).slice(0,48).join('');
+    const name=newThreadTitle(body.prompt,body.parent?'branch':'new');
     const named=await writer.call('thread/name/set',{threadId:id,name}).then(()=>true,()=>false);
     return {...delivery,name:named?name:null};
   }catch(e){throw Error((!continuing&&id?'已创建对话 '+id+'，提交失败。':'')+e.message);}

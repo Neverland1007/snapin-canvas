@@ -936,7 +936,7 @@ export function mountCoach({state,projectId,preferencePrefix="",visitCoachProjec
     page='draft';
     shell('<h3>'+esc(t.title)+'</h3><p>'+hint+'草稿只保存在本项目，不会自动生效。</p>'+
       '<textarea class="co-editor" maxlength="8000" spellcheck="false" aria-label="'+editor+'">'+esc(saved||draftText(item))+'</textarea>'+
-      '<div class="co-actions">'+button('download','下载 '+file,'arrow')+
+      '<div class="co-actions">'+button('download','下载 '+file)+
       (saved?button('discard','删除草稿'):'')+'</div>',
       button('copyDraft','复制全文','copy')+button('saveDraft','保存草稿','','co-primary canvas-action'),editor);
     scroll.dataset.edit=String(groups().indexOf(item));

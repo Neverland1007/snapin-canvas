@@ -1,9 +1,11 @@
 import {mountComposerTools} from '../components/composer-tools.js';
 import {mountSunburst} from './sunburst.js';
+import {mountImageLens} from './image-lens.js';
 import {mountPinterestPanel} from '../integrations/pinterest-panel.js';
 import {mountCoach} from '../coach/coach-panel.js';
 import {coachPortrait, mountProgressBeam, mountTaskAvatar, mountVoiceInput} from '../../assets/bot-avatar.js';
-import {renderReply,replyAssetResolver,replySvgAssetResolver} from '../../assets/reply-markdown.js';
+import {renderReply,replyExcerpt,replyAssetResolver,replySvgAssetResolver,mountReaderNavigation,mountReplyGalleries,
+  parseUserContext,contextExcerpt,contextImages,numberedCaptions,threadTitle,displayedTitles} from '../../assets/reply-markdown.js';
 import {openImageEditor} from '../editor/image-editor.js';
 import {audioCardMarkup,mountAudioCard,setVideoCardPoster,captureCardDust,compareImages,previewImage,editVideo,previewVideo,playPlacementWave,mountFilmTray,playFilmDevelop} from '../editor/media-tools.js';
 import {alignPickerRows,attachSkillPicker,mentionsSkill} from '../components/skill-picker.js';
@@ -280,14 +282,43 @@ async function writePromptLibrary({entries,categories}){
   if(next.revision>=sharedPrompts.revision)sharedPrompts=next;
   if(!assetPanel.inert&&assetPanel.dataset.mode!=='pinterest')renderAssets();
 }
+let disposeReader;
 function showDialog(title,html,variant=''){
+  disposeReader?.();
+  disposeReader=null;
   addDialogMotion.set(false);
   $('modal').className=variant;$('dialogTitle').textContent=title;$('dialogBody').innerHTML=html;
+  // Keep the close button keyboard accessible without focusing it on entry.
+  const body=$('dialogBody');
+  // The label previews in place. The adjacent action always saves the original.
+  for(const link of body.querySelectorAll('.reply-prose a.detail-file[download]')){
+    const download=document.createElement('a');
+    download.className='reply-download';
+    download.href=link.href;
+    download.download=link.download;
+    download.title='下载原文件';
+    download.setAttribute('aria-label','下载原文件 '+link.download);
+    link.title='在画布中预览';
+    const pair=document.createElement('span');
+    pair.className='reply-file-pair';
+    link.replaceWith(pair);
+    pair.append(link,download);
+  }
+  const reading=$('modal').matches('.message-reader,.text-reader,.node-detail')||!!body.querySelector('.turn-list');
+  // All content viewers share one surface, regardless of the asset type or entry point.
+  $('modal').classList.toggle('reading-detail',reading);
+  body.toggleAttribute('autofocus',reading);
+  if(reading)body.tabIndex=-1;else body.removeAttribute('tabindex');
   if(!$('modal').open)$('modal').showModal();
+  if(reading)body.focus({preventScroll:true});
+  return body;
 }
 $('close').onclick=()=>$('modal').close();
 $('modal').addEventListener('close',()=>{
-  if(!$('modal').open)$('dialogBody').querySelector('.audio-card audio,.pin-media video')?.pause();
+  if($('modal').open)return;
+  disposeReader?.();
+  disposeReader=null;
+  $('dialogBody').querySelector('.audio-card audio,.pin-media video')?.pause();
 });
 $('modal').addEventListener('click',e=>{if(e.target===$('modal')){const r=e.target.getBoundingClientRect();if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)e.target.close();}});
 const viewport=$('viewport'), world=$('world'), composer=$('composer'), menu=$('actionMenu');
@@ -308,6 +339,7 @@ const textEditor=$('canvasTextEditor'),textInput=$('canvasText');
 let textTool=false,textDraft=null;
 const gridStep=Number.parseFloat(getComputedStyle(viewport).getPropertyValue('--canvas-grid-step'));
 const WIDTH=216, MAX_ZOOM=8;
+const PORTRAIT_WIDTH=144, PHOTO_HEIGHT=240, MAX_PHOTO_HEIGHT=312;
 const INITIAL={A1:[0,24],A2:[292,24],A3:[584,24],B1:[0,365],B2:[292,365],C1:[894,166]};
 const borderColors={
   red:['红色','#ff5258'],orange:['橙色','#ff9b45'],yellow:['黄色','#ffd427'],
@@ -320,6 +352,7 @@ const firstVisit=!state.camera;
 state.camera ||= {x:60,y:75,z:1};
 let gesture=null, pendingMenu=null, hand=false, space=false, previewEnd=null;
 const camera=state.camera;
+const imageLens=mountImageLens(viewport,()=>hand||space||pendingMenu||textTool||panActive()||overviewZoomTimer);
 // Keep the 15px prompt readable at 12px and use the available width on small canvases.
 let minComposerScale=.8;
 const composerScale=()=>clamp(camera.z,minComposerScale,1);
@@ -328,10 +361,9 @@ const nearbyImages=new Set();
 function loadBoardImage(image,original=false){
   const {boardSrc,boardPreview}=image.dataset;
   if(!boardSrc||image.getAttribute('src')===boardSrc)return;
-  // Card content is at most 216 × 240 CSS px. Promote once and keep the
-  // original through subsequent zooms, including during film development.
+  // Use the actual fitted edge for tall cards without promoting every thumbnail.
   const full=original||!boardPreview||camera.z>=Number(image.dataset.previewZoom||1.75)||
-    240*camera.z*devicePixelRatio>Number(image.dataset.previewEdge);
+    Number(image.dataset.displayEdge||PHOTO_HEIGHT)*camera.z*devicePixelRatio>Number(image.dataset.previewEdge);
   const src=full?boardSrc:boardPreview;
   if(image.getAttribute('src')===src)return;
   image.onerror=full?null:()=>loadBoardImage(image,true);
@@ -483,7 +515,7 @@ function isConversationContent(node){
 function layoutNodes(l){
   return allBoardNodes(l).filter(n=>isConversationContent(n)&&(l.kind==='upload'||!l.imagesOnly||n.assets.length||n.expansionIssue||filePreviewKind(n.file?.ext)==='image'||n.pending));
 }
-const inlineRows=new Map(), equivalentImages=new Map();
+const inlineRows=new Map(), equivalentImages=new Map(), inlineUploads=new Set();
 const recentNodeLimit=30;
 const foldedRows=new Map();
 function visibleNodes(l){
@@ -534,8 +566,43 @@ function laneContents(l){
 const lanePitch=WIDTH+66;
 const laneWidth=cols=>groupPad.x*2+cols*lanePitch-66;
 const laneColumns=l=>clamp(Math.floor(((l.frameWidth||laneWidth(3))-2*groupPad.x+66)/lanePitch+.0001),3,6);
+// A taller portrait can consume the gap between two single-image uploads.
+// Compress only the facing margins, never shift a saved origin or pinned card.
+let compactUploadTops=new Set(),compactUploadBottoms=new Set();
+const tightUpload={top:44,bottom:16};
+function fitUploadMargins(changed){
+  if(changed&&!state.lanes.some(l=>l.kind==='upload'&&changed.has(l.id)))return changed;
+  const stack=[];
+  for(const l of state.lanes){
+    if(l.kind!=='upload'||l.nodes.length!==1)continue;
+    const {id}=l.nodes[0],p=position(id);
+    if(!p||!nodeElement(id)?.dataset.photoWidth||collectionForNode.has(id))continue;
+    stack.push({lane:l,id,x:p.x,y:p.y});
+  }
+  stack.sort((a,b)=>a.y-b.y);
+  const tops=new Set(),bottoms=new Set();
+  for(let i=0;i<stack.length;i++){
+    const a=stack[i],height=cardHeight(a.id);
+    if(height<=PHOTO_HEIGHT+24)continue;
+    for(let j=i+1;j<stack.length;j++){
+      const b=stack[j],gap=b.y-a.y-height;
+      if(gap>=groupPad.bottom+groupPad.uploadTop)break;
+      if(gap<tightUpload.top+tightUpload.bottom||Math.abs(a.x-b.x)>=WIDTH+2*groupPad.x)continue;
+      tops.add(b.lane.id);bottoms.add(a.lane.id);
+    }
+  }
+  if(changed){
+    changed=new Set(changed);
+    for(const set of [tops,bottoms,compactUploadTops,compactUploadBottoms]){
+      for(const id of set)changed.add(id);
+    }
+  }
+  compactUploadTops=tops;compactUploadBottoms=bottoms;
+  return changed;
+}
 function groupBounds(l,nodes=laneContents(l)){
-  const topPad=l.kind==='upload'?groupPad.uploadTop:groupPad.top;
+  const topPad=l.kind==='upload'?(compactUploadTops.has(l.id)?tightUpload.top:groupPad.uploadTop):groupPad.top;
+  const bottomPad=compactUploadBottoms.has(l.id)?tightUpload.bottom:groupPad.bottom;
   let left=Infinity,top=Infinity,right=-Infinity,bottom=-Infinity;
   for(const n of nodes){
     const p=position(n.id);if(!p)continue;
@@ -544,7 +611,7 @@ function groupBounds(l,nodes=laneContents(l)){
   }
   if(!Number.isFinite(left)){const a=l.origin||{x:0,y:0};return {x:a.x-groupPad.x,y:a.y-topPad,w:l.frameWidth||WIDTH+2*groupPad.x,h:topPad+43};}
   if(l.frameWidth&&l.origin){left=Math.min(left,l.origin.x);right=Math.max(right,l.origin.x+l.frameWidth-2*groupPad.x);}
-  return {x:left-groupPad.x,y:top-topPad,w:right-left+groupPad.x*2,h:bottom-top+topPad+groupPad.bottom};
+  return {x:left-groupPad.x,y:top-topPad,w:right-left+groupPad.x*2,h:bottom-top+topPad+bottomPad};
 }
 function newGroupOrigin(){
   return {x:boardBoxes().reduce((right,b)=>Math.max(right,b.x+b.w+100),0),y:55};
@@ -559,7 +626,7 @@ function imageCopyOrigin(id,source){
     :groupBounds(owner);
   const width=WIDTH+2*groupPad.x;
   // Reserve the full caption and maximum preview height before the image decodes.
-  const height=groupPad.uploadTop+24+240+groupPad.bottom;
+  const height=groupPad.uploadTop+24+MAX_PHOTO_HEIGHT+groupPad.bottom;
   const boxes=boardBoxes().sort((a,b)=>a.y-b.y);
   const top=anchor.y+anchor.h+collectionGap;
   let best;
@@ -593,15 +660,18 @@ function generationBadge(l){
   return '<span class="group-count" role="status" title="'+escape(job.error||'')+'">'+(prefix?prefix+' 张参考图 · ':'')+escape(labels[job.status]||'等待生成')+'</span>';
 }
 const groupIcon=name=>'<span class="group-icon" aria-hidden="true"><img src="assets/group-'+name+'.svg" alt=""></span>';
-function frameHtml(l){
+// Snapshot origins are navigation only. Never use them for sync, rename or sends.
+const conversationOrigin=l=>l.threadId||(l.kind==='real'&&l.snapshotThreadId);
+function frameHtml(l,displayName){
   const upload=l.kind==='upload';
-  const title=escape(l.title);
+  const title=escape(displayName),original=escape(l.title);
   const heading=l.threadId
-    ?'<button type="button" class="group-title-button" data-rename-thread title="'+title+' · 点击重命名" aria-label="重命名对话：'+title+'">'+title+'</button>'
-    :'<strong title="'+title+'">'+title+'</strong>';
-  const remove='<button type="button" data-remove-group aria-label="'+escape('从画布移除「'+l.title+'」')+'">移出画布</button>';
-  const source=l.threadId?'<a href="codex://threads/'+encodeURIComponent(l.threadId)+'" aria-label="打开 Codex 原对话">'+groupIcon('terminal')+'Codex</a>':'';
-  const stream=l.threadId||l.kind==='chatgpt'?'<button data-stream>'+groupIcon('chat')+'对话流</button>':'';
+    ?'<button type="button" class="group-title-button" data-rename-thread title="'+original+' · 点击重命名" aria-label="重命名对话：'+title+'">'+title+'</button>'
+    :'<strong title="'+original+'">'+title+'</strong>';
+  const remove='<button type="button" data-remove-group aria-label="从画布移除「'+title+'」">移出画布</button>';
+  const sourceId=conversationOrigin(l);
+  const source=sourceId?'<a href="codex://threads/'+encodeURIComponent(sourceId)+'" aria-label="打开 Codex 原对话">'+groupIcon('terminal')+'Codex</a>':'';
+  const stream=l.threadId||l.kind==='real'||l.kind==='chatgpt'?'<button data-stream>'+groupIcon('chat')+'对话流</button>':'';
   const empty=l.imagesOnly?'这条对话暂无可展示的图片':'暂无消息';
   const actions=l.shareImport
     ?(l.shareImport.error?'<button data-retry-share>重新导入</button>':'')
@@ -614,6 +684,7 @@ function frameHtml(l){
     (upload?'':['left','right'].map(side=>'<button class="lane-resize '+side+'" data-resize-lane="'+side+'" aria-label="'+(side==='left'?'左':'右')+'侧调整会话宽度" title="拖动调整宽度 · 每行 3–6 个节点"></button>').join(''))+'</section>';
 }
 function positionFrames(movedLanes){
+  movedLanes=fitUploadMargins(movedLanes);
   for(const frame of $('collections').children){
     const refs=frame.classList.contains('reference-group');
     const units=collectionUnits(frame.members,refs||Boolean(frame.dataset.colorTag));
@@ -627,6 +698,7 @@ function positionFrames(movedLanes){
   for(const l of state.lanes){
     const el=frames.get(l.id);if(!el)continue;
     if(movedLanes&&!movedLanes.has(l.id))continue;
+    el.classList.toggle('compact-upload-top',compactUploadTops.has(l.id));
     const nodes=laneContents(l);
     el.hidden=!nodes.length&&layoutNodes(l).length>0;
     const b=groupBounds(l,nodes);
@@ -1036,10 +1108,10 @@ function layoutRelatedGroups(anchorLane){
 }
 // Project reference images into the consuming turn while preserving their source IDs.
 function reconcileInlineImages(){
-  inlineRows.clear();equivalentImages.clear();
+  inlineRows.clear();equivalentImages.clear();inlineUploads.clear();
   if(!state.relatedLayout&&!state.lanes.some(l=>l.inlineImages))return;
   const sources=new Map(state.lanes.flatMap(l=>l.nodes.map(n=>[n.id,{lane:l,node:n}])));
-  const moved=new Set();
+  const moved=inlineUploads;
   for(const lane of conversationLanes()){
     if(!lane.inlineImages&&!state.relatedLayout)continue;
     const own=layoutNodes(lane),byTurn=new Map(),before=new Map();
@@ -1178,6 +1250,7 @@ function syncCamera(){
   cancelAnimationFrame(cameraFrame);cameraFrame=0;
   const transform='translate('+camera.x+'px,'+camera.y+'px) scale('+camera.z+')';
   if(paintedCameraTransform!==transform){
+    imageLens.reset();
     world.style.transform=paintedCameraTransform=transform;cutDraftWire.hidden=true;
   }
   const scale=String(composerScale());
@@ -1444,14 +1517,14 @@ const beaconDots=Array.from({length:25},(_,index)=>{
 let conversationListHtml='';
 const visibleConversationLanes=()=>conversationLanes().filter(l=>visibleNodes(l).length);
 function renderConversationList(lanes=visibleConversationLanes()){
-  const list=$('conversationRows');
+  const list=$('conversationRows'),titles=displayedTitles(state.lanes);
   lanes.reverse().sort((a,b)=>(b.lastRunAt||0)-(a.lastRunAt||0));
   const html=lanes.map(l=>{
     const cover=visibleNodes(l).findLast(n=>n.assets.length)?.assets[0];
     const running=conversationRunning(l);
     return '<button type="button" class="library-entry conversation-entry" data-conversation="'+escape(l.id)+'">'+
       '<span class="project-cover" aria-hidden="true">'+(cover?'<img loading="lazy" decoding="async" src="'+escape(cover.previewUrl||cover.url)+'" alt="">':escape(l.title.slice(0,1)))+'</span>'+
-      '<span class="entry-name" title="'+escape(l.title)+'">'+escape(l.title)+'</span>'+
+      '<span class="entry-name" title="'+escape(l.title)+'">'+escape(titles.get(l))+'</span>'+
       '<span class="conversation-light" title="'+(running?'运行中':'闲置')+'"><span class="'+(running?'conversation-beacon':'conversation-idle')+'" aria-hidden="true">'+(running?beaconDots:'')+'</span>'+
       '<span class="sr">'+(running?'运行中':'闲置')+'</span></span></button>';
   }).join('')||'<p class="menu-caption">画布暂无对话</p>';
@@ -1492,7 +1565,7 @@ function revealImportedGroup(l){
 function pendingContents(title,queued=false){
   return '<div class="cap"><span class="pending-indicator" aria-hidden="true"></span><strong role="status">'+escape(title)+'</strong></div><div class="ripple-tile'+(queued?' queued':'')+'" aria-hidden="true"></div>';
 }
-const foldedProgress=new WeakMap();
+const expandedProgress=new WeakMap();
 let openTurnControls=null;
 const turnControlRequests=new Set();
 const readOnlyTurnMessage='这轮由 Codex 运行，画布只能查看进度';
@@ -1564,11 +1637,14 @@ function progressBody(lane,turnId){
   const progress=latest?.id===turnId?latest:null;
   const note=progress?.note||lane.nodes.findLast(n=>n.turnId===turnId&&n.title==='Codex · 进度')?.reply||'';
   const steps=progress?.stepStates||(progress?.steps||[]).map(label=>({label,status:'recorded'}));
-  const open=foldedProgress.get(lane)!==turnId;
+  const open=expandedProgress.get(lane)===turnId;
+  const current=steps.find(s=>s.status==='error')||steps.find(s=>s.status==='running')||steps.at(-1);
+  const summary=current?.label||note;
   const title=taskActivity(lane,turnId).zh;
   const guide=lane.threadId?'<button type="button" class="progress-guide" data-guide="'+escape(turnId)+'">补充要求</button>':'';
   const notes=lane.guidanceNotes?.[turnId]||[];
   return '<div class="turn-progress"><div class="progress-heading"><button type="button" class="progress-toggle" aria-expanded="'+open+'"><i class="step-spinner" aria-hidden="true"></i><b>'+escape(title)+'</b><span class="progress-chevron" aria-hidden="true"></span></button>'+guide+'</div>'+
+    (summary&&summary!==title?'<p class="progress-summary" title="'+escape(summary)+'">'+escape(summary)+'</p>':'')+
     '<div class="progress-details"'+(open?'':' hidden')+'>'+
     (note?'<p title="'+escape(note)+'">'+escape(note)+'</p>':'')+
     (steps.length?'<ol>'+steps.map(step=>'<li data-state="'+escape(step.status)+'"><i aria-hidden="true">'+
@@ -1578,23 +1654,39 @@ function progressBody(lane,turnId){
 function nodeAuthor(l,n){
   if(n.copiedAuthor)return n.copiedAuthor;
   if(n.kind==='conversationImage'||n.status==='unlinked')return '会话附件';
-  if(l.kind==='upload'||n.kind?.startsWith('input')||n.title?.startsWith('你 ·'))return 'User';
+  if(l.kind==='upload'||inlineUploads.has(n.id)||n.kind?.startsWith('input')||n.title?.startsWith('你 ·'))return 'User';
   return l.kind==='chatgpt'?'ChatGPT':'Codex';
 }
 const replyPreviews=new WeakMap();
+function messageCard(html){
+  return '<div class="textpic message-card"><div class="node-excerpt">'+html+'</div></div>';
+}
 function textCard(lane,node){
   if(node.clarification)return clarificationPanel(node);
-  const text=cardPreview(lane,node)||'';
-  if(node.kind==='canvasText')return '<div class="textpic">'+escape(text)+'</div>';
-  if(nodeAuthor(lane,node)==='User')return '<div class="textpic">'+formatSkillReferences(text,node.skills)+'</div>';
+  const text=displayExcerpt(lane,node)||'';
+  if(node.kind==='canvasText')return '<div class="textpic"><div class="node-excerpt">'+escape(text)+'</div></div>';
+  if(nodeAuthor(lane,node)==='User'&&text)return messageCard(formatSkillReferences(text,node.skills));
   let cached=replyPreviews.get(node);
   if(cached?.text!==text||cached.attachments!==node.attachments){
     const resolveAsset=node.attachments?.length?replyAssetResolver([node]):undefined;
     const resolveSvgAsset=replySvgAssetResolver(node);
-    cached={text,attachments:node.attachments,html:'<div class="textpic reply-prose">'+renderReply(text,{compact:true,resolveAsset,resolveSvgAsset})+'</div>'};
+    const preview=renderReply(text,{compact:true,resolveAsset,resolveSvgAsset,renderMessage:messageCard,
+      renderRich:html=>'<div class="textpic rich-message"><div class="node-excerpt reply-prose">'+html+'</div></div>'});
+    cached={text,attachments:node.attachments,html:preview};
     replyPreviews.set(node,cached);
   }
   return cached.html;
+}
+// The node number belongs to the accessible card name, references and detail view.
+const authorPaths=new Map([
+  ['ChatGPT','M21 11.5c0 4.6-4 8-9 8a11 11 0 0 1-3.6-.6L3.5 21l1.2-4.8A7.4 7.4 0 0 1 3 11.5c0-4.5 4-8 9-8s9 3.5 9 8Z M8 10h8 M8 13.5h5']
+]);
+function authorIcon(author){
+  if(author==='User')return '<svg class="author-icon" role="img" data-author="User" aria-label="User" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.05" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9.5"/><circle cx="12" cy="9.5" r="3.2"/><path d="M5.2 18.4c1.1-2.5 3.6-3.65 6.8-3.65s5.7 1.15 6.8 3.65"/></svg>';
+  // OpenAI Codex mark. Its 20-unit outline is already part of the filled artwork.
+  if(author==='Codex')return '<svg class="author-icon" data-author="Codex" role="img" aria-label="Codex" viewBox="0 0 20 20" fill="none"><path d="M13.333 11.418C13.7002 11.418 13.9978 11.7159 13.998 12.083C13.998 12.4503 13.7003 12.748 13.333 12.748H10.833C10.4657 12.748 10.168 12.4503 10.168 12.083C10.1682 11.7159 10.4659 11.418 10.833 11.418H13.333Z" fill="currentColor"/><path d="M6.74121 7.34668C7.0561 7.15796 7.46442 7.26036 7.65332 7.5752L8.90332 9.6582C9.02949 9.86874 9.02961 10.1323 8.90332 10.3428L7.65332 12.4258C7.46441 12.7403 7.05597 12.8427 6.74121 12.6543C6.42637 12.4654 6.32396 12.0561 6.5127 11.7412L7.55664 10L6.5127 8.25879C6.324 7.94395 6.4265 7.53562 6.74121 7.34668Z" fill="currentColor"/><path fill-rule="evenodd" clip-rule="evenodd" d="M9.00195 1.75C10.1157 1.75021 11.1362 2.15467 11.9238 2.82227C12.1849 2.77516 12.455 2.74903 12.7295 2.74902C15.2262 2.74978 17.2507 4.77449 17.251 7.27148C17.2509 7.54581 17.2238 7.81473 17.1768 8.0752C17.8448 8.86317 18.2499 9.88479 18.25 10.999C18.2496 12.9609 16.9996 14.6284 15.2549 15.2549C14.6285 16.9998 12.9608 18.2497 10.999 18.25C9.88486 18.25 8.86411 17.8448 8.07617 17.1768C7.8155 17.2239 7.54592 17.2509 7.27148 17.251C4.77445 17.2507 2.7504 15.2257 2.75 12.7285C2.75003 12.4539 2.77608 12.1848 2.82324 11.9238C2.20237 11.1913 1.80895 10.2574 1.75684 9.23438L1.75 9.00098C1.75022 7.03932 2.99952 5.36992 4.74414 4.74316C5.37104 2.99851 7.04034 1.75002 9.00195 1.75ZM9.00195 3.07812C7.52474 3.07814 6.27967 4.08156 5.91504 5.44531C5.85362 5.67419 5.67418 5.85363 5.44531 5.91504C4.08208 6.27984 3.07836 7.52408 3.07812 9.00098C3.07826 9.88321 3.43594 10.682 4.01465 11.2607C4.1816 11.4283 4.24663 11.6728 4.18555 11.9014C4.11505 12.1653 4.07719 12.4429 4.07715 12.7285C4.07755 14.4925 5.50753 15.9225 7.27148 15.9229C7.55712 15.9228 7.83548 15.886 8.09961 15.8154L8.18652 15.7979C8.38833 15.7722 8.59297 15.8403 8.73926 15.9863C9.31801 16.5649 10.1168 16.9218 10.999 16.9219C12.4759 16.9216 13.7203 15.9183 14.085 14.5547L14.1133 14.4707C14.1918 14.2821 14.3542 14.1386 14.5547 14.085C15.9181 13.7203 16.9225 12.4758 16.9229 10.999C16.9228 10.1168 16.5648 9.31802 15.9863 8.73926C15.819 8.57175 15.7544 8.3274 15.8154 8.09863C15.886 7.83454 15.9238 7.5568 15.9238 7.27148C15.9235 5.50751 14.4924 4.07762 12.7285 4.07715C12.4424 4.0772 12.164 4.11412 11.9004 4.18457C11.672 4.24541 11.4282 4.18048 11.2607 4.01367C10.7183 3.47141 9.98306 3.12271 9.16699 3.08105L9.00195 3.07812Z" fill="currentColor"/></svg>';
+  const path=authorPaths.get(author)||'M20 11 11 20a5.7 5.7 0 0 1-8-8l9-9a4 4 0 0 1 5.7 5.7L9 17.4a2.2 2.2 0 0 1-3.1-3.1l8-8';
+  return '<svg class="author-icon" data-author="'+escape(author)+'" role="img" aria-label="'+escape(author)+'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="'+path+'"/></svg>';
 }
 function cardHtml(l,n){
   if(n.pending){
@@ -1629,7 +1721,7 @@ function cardHtml(l,n){
   const redoBar=canRedo&&asset?
     '<div class="redo-bar">'+(legacy?'<button type="button" data-recompose>重新合成</button>':'')+
     '<button type="button" data-redo'+(n.expansionIssue?' title="'+escape(n.expansionIssue.issue)+'"':'')+'>'+(n.expansionIssue?'重试扩图':'重新编辑')+'</button></div>':'';
-  return '<article tabindex="0" aria-label="'+escape(code+' '+title)+'" data-node="'+escape(n.id)+'" data-lane="'+escape(l.id)+'" class="card '+family+' '+(selectedHere?'selected':'')+(dustRestoring.has(n.id)?' dust-restoring':'')+'"><div class="card-surface"><div class="cap"><span class="tag">'+escape(code)+'</span><strong data-author="'+escape(author)+'" title="'+escape(title)+'">'+escape(author)+'</strong><button class="details" data-detail title="'+(n.kind==='canvasText'?'阅读文本':'查看轮次与大图')+'" aria-label="'+(n.kind==='canvasText'?'阅读文本':'查看轮次')+'">···</button></div><div class="pic">'+text+'</div></div><button class="port" title="拖出连线，或点按选择操作" aria-label="'+escape('从 '+code+' 拉线')+'">＋</button>'+redoBar+'</article>';
+  return '<article tabindex="0" aria-label="'+escape(code+' '+title)+'" data-node="'+escape(n.id)+'" data-lane="'+escape(l.id)+'" class="card '+family+' '+(selectedHere?'selected':'')+(dustRestoring.has(n.id)?' dust-restoring':'')+'"><div class="card-surface"><div class="cap">'+authorIcon(author)+'<button class="details" data-detail title="'+(n.kind==='canvasText'?'阅读文本':'查看轮次与大图')+'" aria-label="'+(n.kind==='canvasText'?'阅读文本':'查看轮次')+'">···</button></div><div class="pic">'+text+'</div></div><button class="port" title="拖出连线，或点按选择操作" aria-label="'+escape('从 '+code+' 拉线')+'">＋</button>'+redoBar+'</article>';
 }
 const fileTypeLabel=file=>file.ext==='file'?'文件':file.ext.toUpperCase();
 function pinterestMediaURL(value){
@@ -1771,15 +1863,60 @@ async function addPinterestPin(input,point){
   if(!assetPanel.inert&&assetPanel.dataset.mode!=='pinterest')refreshCurrentAssets();
   notice('已加入画布');return '已加入画布';
 }
+// Fetch the page count only after a lazy cover has actually loaded.
+async function mountDocumentCard(cover){
+  const button=cover.nextElementSibling.querySelector('.doc-next');
+  const src=cover.getAttribute('src').split('?')[0];
+  try{
+    const response=await fetch(src+'?view=pages');
+    if(!response.ok||!cover.isConnected)return;
+    const {count}=await response.json();
+    if(!Number.isInteger(count)||count<2)return;
+    let page=1;
+    function label(){
+      cover.dataset.page=String(page);
+      button.hidden=false;
+      button.textContent=page+' / '+count;
+      button.title=(page===count?'回到封面':'下一页')+' · Shift 点击上一页';
+      button.setAttribute('aria-label','第 '+page+' 页，共 '+count+' 页，'+button.title);
+    }
+    async function flip(step){
+      if(button.disabled)return;
+      const n=(page-1+step+count)%count+1;
+      const next=new Image();
+      button.disabled=true;
+      next.src=src+(n===1?'?view=cover':'?view=page&page='+n);
+      try{
+        await next.decode();
+        if(!cover.isConnected)return;
+        page=n;cover.src=next.src;
+        cover.alt=button.previousElementSibling.title+' · 第 '+n+' 页';
+        label();
+      }catch{if(cover.isConnected)notice('此页暂时无法预览');}
+      finally{button.disabled=false;}
+    }
+    button.onclick=e=>flip(e.shiftKey?-1:1);
+    button.onkeydown=e=>{
+      if(!['ArrowLeft','ArrowRight'].includes(e.key))return;
+      e.preventDefault();e.stopPropagation();void flip(e.key==='ArrowLeft'?-1:1);
+    };
+    label();
+  }catch{/* A failed page count still leaves the cover and detail action available. */}
+}
 function fileCard(file){
   const label='<div class="textpic artifact-card"><small>'+escape(fileTypeLabel(file))+'</small><strong title="'+escape(file.name)+'">'+escape(file.name)+'</strong></div>';
   if(!artifactFilename(file.url))return label;
   const preview=filePreviewKind(file.ext);
-  if(preview==='document')return '<img class="file-image-preview doc-cover" loading="lazy" draggable="false" alt="'+escape(file.name+' · 封面')+'" src="'+escape(file.url)+'?view=cover">'+label;
+  if(preview==='document')return '<img class="file-image-preview doc-cover" loading="lazy" draggable="false" alt="'+escape(file.name+' · 封面')+'" src="'+escape(file.url)+'?view=cover">'+
+    '<div class="textpic artifact-card doc-caption"><strong title="'+escape(file.name)+'">'+escape(file.name)+'</strong><button type="button" class="doc-next" hidden></button></div>';
   if(preview==='image')return '<img class="file-image-preview" draggable="false" alt="'+escape(file.name)+'" src="'+escape(filePreviewURL(file))+'">'+label;
   if(preview==='audio')return audioCardMarkup(escape(file.name),escape(fileTypeLabel(file)),escape(filePreviewURL(file)));
-  if(preview!=='video')return label;
-  return '<div class="video-card"><div class="video-stage"><video controls playsinline preload="metadata" aria-label="'+escape(file.name)+'" src="'+escape(file.url)+'"></video><button type="button" data-video-play aria-label="'+escape('播放 '+file.name)+'"></button></div><div class="textpic artifact-card"><strong title="'+escape(file.name)+'">'+escape(file.name)+'</strong></div></div>';
+  if(preview!=='video'){
+    const name=escape(file.name);
+    return '<div class="textpic artifact-card file-summary"><small>'+escape(fileTypeLabel(file))+'</small><strong title="'+name+'">'+name+'</strong>'+
+      '<a class="file-download" href="'+escape(file.url)+'" download="'+name+'" draggable="false" title="下载文件" aria-label="下载 '+name+'"></a></div>';
+  }
+  return '<div class="video-card"><div class="video-stage"><video playsinline preload="metadata" aria-label="'+escape(file.name)+'" src="'+escape(file.url)+'"></video><button type="button" data-video-play aria-label="'+escape('播放 '+file.name)+'"></button><span class="video-duration"></span></div><div class="textpic artifact-card"><strong title="'+escape(file.name)+'">'+escape(file.name)+'</strong></div></div>';
 }
 function updateLaneLayers(raise){
   const ids=new Set(state.lanes.map(l=>l.id));
@@ -1846,6 +1983,22 @@ function pendingFilm(lane,node){
   return Boolean(node.pending&&!node.settled&&!node.queued&&
     (node.kind==='generatedImage'||activity?.id===node.turnId&&activity?.imageGenerating));
 }
+// Keep the board's 216px grid and saved coordinates. Fit the visible surface
+// and its incoming/outgoing connections to the image within that column.
+function fitPhotoCard(card,image){
+  const w=Number(image.getAttribute('width'))||image.naturalWidth;
+  const h=Number(image.getAttribute('height'))||image.naturalHeight;
+  if(!w||!h)return;
+  // Raise the height only for narrow portraits. The cap wins for long strips.
+  const ratio=w/h;
+  const height=Math.min(MAX_PHOTO_HEIGHT,Math.max(PHOTO_HEIGHT,PORTRAIT_WIDTH/ratio));
+  const width=Math.min(WIDTH,height*ratio);
+  image.dataset.displayEdge=Math.ceil(Math.max(width,width/ratio));
+  card.style.setProperty('--photo-height',height+'px');
+  card.dataset.photoWidth=width;
+  card.style.setProperty('--photo-width',width+'px');
+  card.classList.toggle('strip-photo',Math.max(w/h,h/w)>=3);
+}
 const boardMarkup=new WeakMap();
 function parseBoardItem(html){
   const template=document.createElement('template');
@@ -1895,10 +2048,13 @@ function reconcileCards(rows){
       const samePlayer=player&&incoming&&(player.dataset.pinSource?
         player.dataset.pinSource===incoming.dataset.pinSource&&player.dataset.pinUrl===incoming.dataset.pinUrl:
         player.getAttribute('src')===incoming.getAttribute('src'));
-      if(progress||editing||samePlayer){
+      const doc=old&&node.file&&old.querySelector('.doc-cover');
+      const sameDocument=doc&&doc.getAttribute('src').split('?')[0]===node.file.url&&
+        old.querySelector('.doc-caption strong').title===node.file.name;
+      if(progress||editing||samePlayer||sameDocument){
         old.className=next.className;
         if(!progress)old.setAttribute('aria-label',next.getAttribute('aria-label'));
-        for(const selector of progress?['.cap','.turn-progress']:editing?['.cap','.port']:['.cap','.artifact-card,.audio-heading','.port']){
+        for(const selector of progress?['.cap','.turn-progress']:editing||sameDocument?['.cap','.port']:['.cap','.artifact-card,.audio-heading','.port']){
           const previous=old.querySelector(selector),current=next.querySelector(selector);
           if(previous&&current&&previous.outerHTML!==current.outerHTML)previous.replaceWith(current);
         }
@@ -1918,7 +2074,7 @@ function reconcileCards(rows){
     const activity=latestTurnActivity.get(lane);
     if(setCardFilmWait(card,pendingFilm(lane,node),activity?.id===node.turnId?activity:null))changed.add(node.id);
     const {x,y}=position(node.id);
-    if(slots&&x<right&&y<bottom&&x+WIDTH>-camera.x/camera.z&&y+280>-camera.y/camera.z){
+    if(slots&&x<right&&y<bottom&&x+WIDTH>-camera.x/camera.z&&y+MAX_PHOTO_HEIGHT+40>-camera.y/camera.z){
       const image=card.querySelector('img[data-board-src]');
       if(image){
         const size=Number(image.getAttribute('width'))*Number(image.getAttribute('height'));
@@ -1932,12 +2088,32 @@ function reconcileCards(rows){
   const structureChanged=children.length!==previousIds.length||children.some((el,i)=>el.dataset.node!==previousIds[i]);
   const domChanged=orderBoardItems($('nodes'),children);
   for(const child of mounted){
+    const photo=child.querySelector('.card-surface > .pic > img:not(.doc-cover,.file-image-preview)');
+    if(photo){
+      fitPhotoCard(child,photo);
+      if(!child.dataset.photoWidth)photo.addEventListener('load',()=>fitPhotoCard(child,photo),{once:true});
+    }
     const image=child.querySelector('img[data-board-src],img[data-board-preview]');
     if(image)imageObserver.observe(image);
+    const cover=child.querySelector('.doc-cover');
+    if(cover){
+      if(cover.naturalWidth)void mountDocumentCard(cover);
+      else cover.addEventListener('load',()=>mountDocumentCard(cover),{once:true});
+    }
     const audioCard=child.querySelector('.audio-card');
     if(audioCard)mountAudioCard(audioCard,notice);
     const video=child.querySelector('.video-stage video');
-    if(video)void setVideoCardPoster(video);
+    if(video){
+      const metadata=()=>{
+        if(!video.videoWidth)return;
+        video.style.aspectRatio=video.videoWidth+'/'+video.videoHeight;
+        if(Number.isFinite(video.duration))video.parentElement.querySelector('.video-duration').textContent=
+          Math.floor(video.duration/60)+':'+String(Math.floor(video.duration%60)).padStart(2,'0');
+      };
+      video.addEventListener('loadedmetadata',metadata);
+      metadata();
+      void setVideoCardPoster(video);
+    }
     if(child.querySelector('.turn-progress')){
       const host=document.createElement('div');
       host.className='progress-beam';
@@ -1951,8 +2127,9 @@ function reconcileCards(rows){
   return {changed,structureChanged};
 }
 function reconcileFrames(){
+  const titles=displayedTitles(state.lanes);
   const children=state.lanes.map(lane=>{
-    const html=frameHtml(lane),old=frames.get(lane.id);
+    const html=frameHtml(lane,titles.get(lane)),old=frames.get(lane.id);
     if(old&&boardMarkup.get(old)===html)return old;
     const frame=parseBoardItem(html);
     if(old){
@@ -1975,6 +2152,7 @@ function renderBoard(incremental=false){
   reconcileFoldedRows();
   ensurePositions();
   const {changed,structureChanged}=reconcileCards(state.lanes.flatMap(l=>visibleNodes(l).map(n=>[l,n])));
+  if(changed.size||structureChanged)imageLens.refresh();
   for(const [id,springs] of cardMagnets)if(changed.has(id))paintCardMagnet(id,springs);
   reconcileFrames();
   const collections=JSON.stringify(groups.map(({id,name,referenceGroup,colorTag,members})=>[id,name,referenceGroup,colorTag,members]));
@@ -2015,8 +2193,10 @@ function endpoint(id,edge){
   id=equivalentImages.get(id)||id;
   const el=nodeElement(id),p=position(id);if(!el||!p)return null;
   const height=cardHeight(id);
-  if(edge==='right')return {x:p.x+WIDTH,y:p.y+height*.5};
-  if(edge==='left')return {x:p.x,y:p.y+height*.5};
+  const inset=(WIDTH-Number(el.dataset.photoWidth||WIDTH))/2;
+  const y=p.y+height*.5+(el.dataset.photoWidth?12:0);
+  if(edge==='right')return {x:p.x+WIDTH-inset,y};
+  if(edge==='left')return {x:p.x+inset,y};
   return {x:p.x+WIDTH/2,y:p.y+height+8};
 }
 reducedWireMotion.addEventListener('change',drawEdges);
@@ -2744,22 +2924,55 @@ function hideReferencePreview(){
 function positionReferencePreview(){
   if(!previewAnchor||previewTimer||!referenceImage.complete||!referenceImage.naturalWidth)return;
   if(composer.hidden||!previewAnchor.isConnected||!previewAnchor.matches(':hover')){hideReferencePreview();return;}
-  const {left,right,top,bottom}=previewAnchor.getBoundingClientRect();
+  placeReferencePreview(previewAnchor,referenceImage,referencePreview);
+}
+function placeReferencePreview(anchor,image,panel){
+  const {left,right,top,bottom}=anchor.getBoundingClientRect();
   const edge=12,gap=8;
   const availableAbove=top-edge-gap,availableBelow=innerHeight-bottom-edge-gap;
-  const {naturalWidth,naturalHeight}=referenceImage;
+  const {naturalWidth,naturalHeight}=image;
   const preferred=Math.min(1,340/naturalWidth,360/naturalHeight,(innerWidth-2*edge)/naturalWidth);
   const above=availableAbove>=Math.min(200,naturalHeight*preferred)||availableAbove>=availableBelow;
   const scale=Math.min(preferred,(above?availableAbove:availableBelow)/naturalHeight);
-  if(scale<=0){referencePreview.hidden=true;return;}
+  if(scale<=0){panel.hidden=true;return;}
   const width=naturalWidth*scale,height=naturalHeight*scale;
-  Object.assign(referencePreview.style,{
+  // Keep the popover shadow off the hovered thumbnail's focus ring.
+  if(panel.classList.contains('quote-preview')){
+    panel.style.clipPath=above?'inset(-48px -48px -6px)':'inset(-6px -48px -48px)';
+  }
+  Object.assign(panel.style,{
     left:clamp((left+right-width)/2,edge,innerWidth-edge-width)+'px',
     top:(above?top-gap-height:bottom+gap)+'px',
     width:width+'px',height:height+'px'
   });
-  referencePreview.hidden=false;
+  panel.hidden=false;
 }
+// A native dialog sits above the composer preview. Give it its own transient image.
+let quotePreviewTimer,quotePreview;
+function hideQuotePreview(){
+  clearTimeout(quotePreviewTimer);
+  quotePreview?.remove();
+  quotePreview=null;
+}
+$('dialogBody').addEventListener('pointerover',e=>{
+  const img=e.target.closest('.quote-thumbnail img');
+  if(!img||e.pointerType!=='mouse')return;
+  hideQuotePreview();
+  quotePreviewTimer=setTimeout(()=>{
+    if(!img.isConnected||!img.matches(':hover')||!img.naturalWidth||!$('modal').open)return;
+    quotePreview=new Image();
+    quotePreview.className='quote-preview';
+    quotePreview.alt='';
+    quotePreview.src=img.currentSrc||img.src;
+    $('modal').append(quotePreview);
+    placeReferencePreview(img,img,quotePreview);
+  },180);
+});
+$('dialogBody').addEventListener('pointerout',e=>{if(e.target.closest('.quote-thumbnail'))hideQuotePreview();});
+$('dialogBody').addEventListener('pointerdown',hideQuotePreview);
+$('dialogBody').addEventListener('scroll',hideQuotePreview,{capture:true,passive:true});
+$('modal').addEventListener('close',hideQuotePreview);
+window.addEventListener('blur',hideQuotePreview);
 referenceImage.onload=positionReferencePreview;
 referenceImage.onerror=hideReferencePreview;
 referenceShelf.addEventListener('pointerover',e=>{
@@ -3011,6 +3224,7 @@ function promptForNode(id){
   return '';
 }
 viewport.addEventListener('contextmenu',e=>{
+  if(gesture?.kind==='lens'){e.preventDefault();return;}
   if(e.target.closest(cardCaption)){e.preventDefault();return;}
   if(busy||state.draft||e.target.closest('.popup'))return;
   const id=e.target.closest('[data-node]')?.dataset.node;
@@ -3452,6 +3666,11 @@ function cardPreview(l,n,board=state){
   const preview=stripCanvasReferences(body).trim();
   return preview.replace(/^# Files mentioned by the user:[\s\S]*?\r?\n#{1,2} My request:[ \t]*(?:\r?\n|$)/i,'').trim();
 }
+// Display summaries are never used as the source of a new prompt or reference.
+function displayExcerpt(l,n){
+  const context=n.kind==='inputText'&&parseUserContext(n.prompt||'');
+  return context?contextExcerpt(context):cardPreview(l,n);
+}
 function detailMessage(l,n,board=state){
   const input=n.kind==='inputText',text=n.prompt||'',index=l.nodes.indexOf(n);
   let body=text,quote='';
@@ -3715,21 +3934,89 @@ async function captureFrame(id,video,button){
     button.textContent='截取当前帧';
   }
 }
-function showFileDetail(file,title,heading,openTrimmer,nodeId){
+// Read only the ZIP directory. Do not extract or run archive contents.
+async function zipDirectory(url){
+  async function range(spec){
+    const res=await fetch(url,{headers:{Range:'bytes='+spec}});
+    if(res.status!==206)throw Error('无法读取压缩包目录');
+    return new DataView(await res.arrayBuffer());
+  }
+  const tail=await range('-65557'); // Footer plus the maximum ZIP comment.
+  let end=tail.byteLength-22;
+  while(end>=0&&(tail.getUint32(end,true)!==0x06054b50||end+22+tail.getUint16(end+20,true)!==tail.byteLength))end--;
+  if(end<0||tail.getUint32(end+4,true)!==0)throw Error('不支持的压缩包');
+  const count=tail.getUint16(end+10,true),length=tail.getUint32(end+12,true),start=tail.getUint32(end+16,true);
+  if(!count)return '空压缩包';
+  if(count===65535||start===0xffffffff||length>2097152||!length)throw Error('不支持的目录');
+  const directory=length<=end?new DataView(tail.buffer,end-length,length):await range(start+'-'+(start+length-1));
+  const rows=[],decoder=new TextDecoder();
+  let offset=0;
+  while(rows.length<Math.min(count,80)){
+    if(directory.getUint32(offset,true)!==0x02014b50)throw Error('无法读取目录');
+    const size=directory.getUint32(offset+24,true),n=directory.getUint16(offset+28,true);
+    const name=decoder.decode(new Uint8Array(directory.buffer,directory.byteOffset+offset+46,n));
+    offset+=46+n+directory.getUint16(offset+30,true)+directory.getUint16(offset+32,true);
+    if(offset>directory.byteLength)throw Error('目录不完整');
+    rows.push('<li><bdi>'+escape(name)+'</bdi><span>'+(name.endsWith('/')?'文件夹':formatFileSize(size))+'</span></li>');
+  }
+  return '<p>共 '+count+' 项'+(count>rows.length?'，显示前 '+rows.length+' 项':'')+'</p><ul class="zip-list">'+rows.join('')+'</ul>';
+}
+async function loadFilePreview(file,viewer){
+  try{
+    if(file.ext==='zip'){viewer.innerHTML=await zipDirectory(file.url);return;}
+    const limit=256*1024;
+    const response=await fetch(file.url,{headers:{Range:'bytes=0-'+(limit-1)}});
+    const size=file.size??Number(response.headers.get('Content-Range')?.split('/').pop());
+    if(response.status===416&&size===0){viewer.textContent='空文件';return;}
+    if(!response.ok)throw Error();
+    const source=await response.text();
+    if(!viewer.isConnected)return;
+    if(file.ext==='md'||file.ext==='markdown'){
+      viewer.classList.add('reply-prose');
+      viewer.innerHTML=renderReply(source,{codeActions:true});
+    }else viewer.textContent=source;
+    if(size>limit)viewer.append(document.createTextNode('… 下载可查看全文'));
+  }catch{
+    viewer.textContent=file.ext==='zip'?'无法预览压缩包目录，请下载后查看。':'无法读取预览，请下载原文件查看。';
+  }
+}
+// Keep the reply mounted underneath, including its scroll position and live controls.
+function showLinkedFile(title,html,variant){
+  const dialog=document.createElement('dialog');
+  dialog.className=variant+' linked-file';
+  dialog.classList.add('reading-detail');
+  dialog.setAttribute('aria-label',title);
+  dialog.autofocus=true;
+  dialog.innerHTML='<div class="dialog-head"><h2></h2><button aria-label="关闭预览" class="preview-close"></button></div>'+html;
+  dialog.querySelector('h2').textContent=title;
+  dialog.querySelector('.preview-close').onclick=()=>dialog.close();
+  dialog.addEventListener('click',handleReplyBlockClick);
+  dialog.addEventListener('click',e=>{
+    if(e.target!==dialog)return;
+    const r=dialog.getBoundingClientRect();
+    if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)dialog.close();
+  });
+  dialog.onclose=()=>{dialog.querySelector('audio')?.pause();dialog.remove();};
+  document.body.append(dialog);
+  dialog.showModal();
+  dialog.focus({preventScroll:true});
+  return dialog;
+}
+function showFileDetail(file,title,heading,openTrimmer,nodeId,present=showDialog){
   if(!artifactFilename(file.url))return;
   const kind=filePreviewKind(file.ext),url=escape(filePreviewURL(file));
   if(kind==='video'){previewVideo(file,openTrimmer,nodeId?(video,button)=>captureFrame(nodeId,video,button):null);return;}
   const download='<footer class="node-actions"><a class="detail-primary" download="'+escape(file.name)+'" href="'+escape(file.url)+'">下载文件</a></footer>';
   if(kind==='image'){
-    showDialog(title===file.name?'图片预览':title,'<div class="detail-scroll">'+
+    present(title===file.name?'图片预览':title,'<div class="detail-scroll">'+
       detailImageFigure(filePreviewURL(file),file.name,file.name)+heading+'</div>'+download,'node-detail image-preview-detail');
     return;
   }
   if(kind==='document'){
-    showDialog(title,'<div class="detail-scroll">'+heading+'<section class="doc-view"><img hidden alt=""><p role="status">正在载入预览…</p></section></div>'+
+    const body=present(title,'<div class="detail-scroll">'+heading+'<section class="doc-view"><img hidden alt=""><p role="status">正在载入预览…</p></section></div>'+
       '<footer class="node-actions"><nav class="doc-pages" aria-label="文档翻页"><button disabled aria-label="上一页">‹</button><span aria-live="polite"></span><button disabled aria-label="下一页">›</button></nav>'+
       '<a class="detail-primary" download="'+escape(file.name)+'" href="'+url+'">下载文件</a></footer>','node-detail');
-    const viewer=$('dialogBody').querySelector('.doc-view'),nav=$('dialogBody').querySelector('.doc-pages');
+    const viewer=body.querySelector('.doc-view'),nav=body.querySelector('.doc-pages');
     const [back,forward]=nav.querySelectorAll('button'),message=viewer.querySelector('p'),img=viewer.querySelector('img');
     let page=1,count=0;
     function showPage(n){
@@ -3742,17 +4029,19 @@ function showFileDetail(file,title,heading,openTrimmer,nodeId){
     back.onclick=()=>showPage(page-1);forward.onclick=()=>showPage(page+1);
     fetch(file.url+'?view=pages').then(async response=>{
       if(!response.ok)throw Error();
-      count=(await response.json()).count;if(viewer.isConnected)showPage(1);
+      count=(await response.json()).count;
+      const current=nodeId&&nodeElement(nodeId)?.querySelector('.doc-cover')?.dataset.page;
+      if(viewer.isConnected)showPage(clamp(Number(current)||1,1,count));
     }).catch(()=>{message.textContent='无法生成文档预览，可下载原文件查看。';});
     return;
   }
   if(kind==='audio'){
     const player=audioCardMarkup(escape(file.name),escape(fileTypeLabel(file)),url);
-    showDialog(title===file.name?'音频预览':title,'<div class="detail-scroll">'+player+
+    const body=present(title===file.name?'音频预览':title,'<div class="detail-scroll">'+player+
       '<p class="audio-detail-error" role="status" hidden></p></div>'+
       download,
       'node-detail audio-detail');
-    const body=$('dialogBody'),card=body.querySelector('.audio-card'),audio=card.querySelector('audio');
+    const card=body.querySelector('.audio-card'),audio=card.querySelector('audio');
     mountAudioCard(card,message=>{
       const status=body.querySelector('.audio-detail-error');
       if(!card.isConnected)return;
@@ -3764,17 +4053,13 @@ function showFileDetail(file,title,heading,openTrimmer,nodeId){
     });
     return;
   }
-  const preview=kind==='text'?'<pre class="artifact-preview">正在读取…</pre>':'';
-  showDialog(title,'<div class="detail-scroll">'+heading+preview+'</div>'+
-    download,'node-detail');
-  if(kind==='text'){
-    const pre=$('dialogBody').querySelector('pre');
-    fetch(file.url,{headers:{Range:'bytes=0-65535'}}).then(async response=>{
-      if(response.status===416&&!file.size){pre.textContent='';return;}
-      if(!response.ok)throw Error();
-      pre.textContent=(await response.text())+(file.size>65536?'\n… 下载可查看全文':'');
-    }).catch(()=>{pre.textContent='文件预览失败';});
-  }
+  const preview=kind==='text'||file.ext==='zip';
+  const content=preview?'<div class="artifact-preview" aria-live="polite">正在读取…</div>':'';
+  const body=present(file.name,'<div class="detail-scroll">'+(nodeId?'':heading)+content+'</div>'+
+    '<footer class="node-actions"><span class="file-info">'+escape(assetDescription(file))+'</span>'+
+    '<a class="detail-primary" download="'+escape(file.name)+'" href="'+escape(file.url)+'">下载文件</a></footer>',
+    'node-detail file-reader');
+  if(preview)void loadFilePreview(file,body.querySelector('.artifact-preview'));
 }
 function readCanvasText(code,text){
   showDialog(code+' · 文本','<div class="lens-scroll" tabindex="0" aria-label="文本阅读"><div class="lens-page"><div class="lens-copy"></div></div></div>','text-reader');
@@ -3878,9 +4163,16 @@ function readCanvasText(code,text){
   frame=requestAnimationFrame(paint);
   dialog.addEventListener('close',()=>{observer.disconnect();cancelAnimationFrame(frame);},{once:true});
 }
+function readMessage(id){
+  const card=nodeElement(id)?.querySelector('.message-card,.rich-message,.file-summary,.textpic:has([data-redo])');
+  if(!card)return false;
+  // Card excerpts are lossy. Share the complete node and its actions with the detail menu.
+  detail(id,{reader:true});
+  return true;
+}
 function previewNode(id){
   const node=findNode(id)?.node;
-  if(!node)return;
+  if(!node||readMessage(id))return;
   // Follow the displayed asset, but always load the original rather than the card thumbnail.
   let url;
   if(node.pin){
@@ -3892,7 +4184,73 @@ function previewNode(id){
   if(url)previewImage(url,node.title,notice,nodeElement(id)?.querySelector('.pic > img,.pin-media img'));
   else detail(id);
 }
-function detail(id){
+function quoteSources(references){
+  const text=[],files=[],images=[];
+  for(const r of references){
+    const {lane,node}=findNode(r.id),asset=node.assets[r.index??0],file=node.file;
+    const src=asset?.previewUrl||asset?.url||(file&&filePreviewKind(file.ext)==='image'?filePreviewURL(file):'')||
+      (node.pin?.type==='image'&&(node.pin.url||node.pin.poster));
+    const code=escape(targetCode(r.id)),label=code+' · '+escape(node.title||file?.name||'来源');
+    const attrs='type="button" data-source="'+escape(r.id)+'"';
+    if(src){
+      images.push('<button class="quote-thumbnail" '+attrs+' aria-label="查看来源 '+label+'">'+
+        '<img loading="lazy" src="'+escape(src)+'" alt="'+label+'"></button>');
+    }else if(file){
+      const name=escape(file.name);
+      files.push('<div class="quote-file"><button '+attrs+' title="'+label+'"><small>'+escape(fileTypeLabel(file))+
+        '</small><span>'+name+'</span></button>'+(artifactFilename(file.url)?
+        '<a class="reply-download" href="'+escape(file.url)+'" download="'+name+'" aria-label="下载 '+name+'" title="下载原文件"></a>':'')+'</div>');
+    }else{
+      const author=nodeAuthor(lane,node);
+      const kind=node.pin?'Pinterest':node.kind==='canvasText'?'画布文字':author==='User'?'你的消息':author+' 回复';
+      const excerpt=replyExcerpt(displayExcerpt(lane,node))||node.title||'查看来源';
+      text.push('<button class="quote-text" '+attrs+' title="查看来源 '+code+'"><span class="quote-byline">'+
+        escape(kind)+'<small>'+code+'</small><span aria-hidden="true">↗</span></span><span class="quote-excerpt">'+
+        escape(excerpt)+'</span></button>');
+    }
+  }
+  return '<div class="quote-sources">'+text.join('')+files.join('')+
+    (images.length?'<div class="quote-images">'+images.join('')+'</div>':'')+'</div>';
+}
+function contextMarkup(l,n,context,format,transcript=false){
+  const {request,files,comments,original}=context;
+  const stills=files.filter(f=>f.image);
+  const count=stills.length+comments.filter(c=>c.screenshot).length;
+  // The transcript already has dedicated, interactive image entries.
+  const images=transcript?[]:contextImages(l,n,count);
+  const captions=numberedCaptions(request,stills.length);
+  function thumbnail(i,label){
+    if(transcript)return '';
+    const node=images[i],asset=node?.assets[0];
+    if(!asset||state.removedNodes?.[node.id]||!/^\/(?:uploads|media|artifacts)\//.test(asset.url)){
+      return '<span class="context-missing">'+(label.startsWith('图片 ')?escape(label)+' · ':'截图')+'暂不可用</span>';
+    }
+    return '<button type="button" class="context-thumb quote-thumbnail" data-context-image="'+escape(node.id)+
+      '" aria-label="预览'+escape(label)+'"><img loading="lazy" src="'+escape(asset.previewUrl||asset.url)+'" alt="'+escape(label)+'"></button>';
+  }
+  const row=(label,text,image)=>'<div class="context-row">'+image+'<div><strong>'+escape(label)+'</strong><div class="context-text">'+format(text)+'</div></div></div>';
+  let html=captions?captions.map(({label,text},i)=>row(label,text,thumbnail(i,label))).join(''):
+    request?'<div class="context-text">'+format(request)+'</div>':'';
+  if(!transcript&&!captions&&stills.length)html+='<div class="context-images">'+stills.map((_,i)=>thumbnail(i,'图片 '+(i+1))).join('')+'</div>';
+  let index=stills.length;
+  for(const c of comments){
+    const label='标注 '+c.number;
+    html+=row(label,c.text,c.screenshot?thumbnail(index++,label):'');
+  }
+  const others=files.filter(f=>!f.image);
+  if(others.length)html+='<div class="context-files">'+others.map(f=>'<span>提及文件 · '+escape(f.name)+'</span>').join('')+'</div>';
+  return '<div class="user-context'+(transcript?'':' detail-copy')+'">'+html+
+    '<details class="context-original"><summary>查看原始消息</summary><div>'+escape(original)+'</div></details></div>';
+}
+$('dialogBody').addEventListener('click',e=>{
+  const button=e.target.closest('[data-context-image]');
+  if(!button)return;
+  const asset=findNode(button.dataset.contextImage)?.node.assets[0];
+  if(!asset)return;
+  const img=button.querySelector('img'),url=asset.url;
+  previewImage(url,img.alt,notice,img,{url,name:img.alt+'.'+fileExtension(url)});
+});
+function detail(id,{reader=false}={}){
   const hit=findNode(id);if(!hit)return;
   const {node:n,lane:l}=hit,code=targetCode(id);
   if(n.pin){showPin(n.pin,code+' / Pinterest',id);return;}
@@ -3908,7 +4266,8 @@ function detail(id){
   const hasImage=n.assets.length>0,role=attachment?'会话附件':isUser?'你的消息':l.kind==='chatgpt'?'ChatGPT 回复':'Codex 回复';
   const message=detailMessage(l,n);
   const main=[message.body,n.reply].filter((s,i,a)=>s?.trim()&&a.indexOf(s)===i).join('\n\n');
-  const phrase=(message.body||n.reply||message.quote||'').trim().split(/\r?\n/)[0].slice(0,64);
+  const userContext=isUser&&n.kind==='inputText'&&parseUserContext(main);
+  const phrase=(userContext?contextExcerpt(userContext):message.body||n.reply||message.quote||'').trim().split(/\r?\n/)[0].slice(0,64);
   const resolveAsset=replyAssetResolver([n,...l.nodes.filter(node=>node!==n)]);
   function formatMessage(text){
     if(!text)return '';
@@ -3925,7 +4284,7 @@ function detail(id){
       if(label!==undefined&&/\.(png|jpe?g|gif|webp|md|markdown|mp4|zip)$/i.test(path)){
         const name=path.split('/').at(-1)||label;
         const asset=resolveAsset(path);
-        parts.push(asset?'<a class="detail-file" href="'+escape(asset.url)+'" download="'+escape(name)+'">'+detailIcon('image')+'<span>'+escape(name)+'</span>'+detailIcon('download')+'</a>':'<span class="detail-file" title="'+escape(path)+'">'+detailIcon('image')+'<span>'+escape(name)+'</span></span>');
+        parts.push(asset?'<a class="detail-file download-label" href="'+escape(asset.url)+'" download="'+escape(name)+'">'+detailIcon('image')+'<span>'+escape(name)+'</span></a>':'<span class="detail-file" title="'+escape(path)+'">'+detailIcon('image')+'<span>'+escape(name)+'</span></span>');
       }else parts.push(escape(match[0]));
     }
     parts.push(escape(text.slice(start)));return parts.join('');
@@ -3941,29 +4300,42 @@ function detail(id){
   if(l.kind==='upload'&&body===heading)body='';
   const references=[...new Map([...(l.sources||[]),...(l.turnSources?.[n.turnId]||[])].filter(r=>findNode(r.id)).map(r=>[JSON.stringify([r.id,r.index??0]),r])).values()];
   const context=message.quote||references.length;
-  const locateEnabled=l.threadId&&n.turnId;
+  const sourceId=conversationOrigin(l),locateEnabled=sourceId&&n.turnId;
   const button=(name,label,icon)=>'<button type="button" id="'+name+'">'+(icon?detailIcon(icon):'')+label+'</button>';
   const footer=(locateEnabled?button('modalLocate','定位','locate'):'')+(canBranch(id)?button('modalFork','分支','branch'):'')+
     (hasImage?button('modalReference',state.draft?'加入草稿':'引用图片',''):'')+
-    (l.threadId?'<a class="detail-primary" id="modalNative" href="codex://threads/'+encodeURIComponent(l.threadId)+'" title="'+(phrase?'复制原句后，可在 Codex 中查找这条消息':'打开原对话')+'">'+detailIcon('open')+(phrase?'复制并打开 Codex':'打开 Codex')+'</a>':l.kind==='chatgpt'?gptChatLink(l):'');
-  showDialog(code+' / '+role,
-    '<div class="detail-scroll" data-detail-node="'+escape(id)+'">'+(!hasImage||n.clarification?'<h3>'+escape(heading)+'</h3>':'')+
+    (sourceId?'<a class="detail-primary" id="modalNative" href="codex://threads/'+encodeURIComponent(sourceId)+'" title="'+(phrase?'复制原句后，可在 Codex 中查找这条消息':'打开原对话')+'">'+detailIcon('open')+(phrase?'复制并打开 Codex':'打开 Codex')+'</a>':l.kind==='chatgpt'?gptChatLink(l):'');
+  const readingReply=!isUser&&!hasImage&&!n.clarification;
+  const plainReader=!context&&!userContext&&!nodeElement(id)?.querySelector('.rich-message');
+  const variant=reader||readingReply?'message-reader'+(reader?'':' node-detail')+(plainReader?' compact-reader':' rich-reader'):
+    'node-detail'+(hasImage?' image-preview-detail':'');
+  const replyOptions={resolveAsset,resolveSvgAsset:replySvgAssetResolver(n),codeActions:true};
+  showDialog(reader||readingReply?code+' · '+nodeAuthor(l,n):code+' / '+role,
+    '<div class="detail-scroll" data-detail-node="'+escape(id)+'">'+(n.clarification||(!hasImage&&isUser&&!userContext&&(!reader||titled))?'<h3>'+escape(heading)+'</h3>':'')+
     n.assets.map((a,i)=>detailImageFigure(a.previewUrl||a.url,n.title,i===0&&!n.clarification?heading:'',i)+
-      (a.previewUrl?'<a class="detail-file" href="'+escape(a.url)+'" download="'+escape(n.title+'.'+a.url.split('.').at(-1))+'">下载原图 · '+Number(a.width)+' × '+Number(a.height)+'</a>':'')).join('')+
-    (body?(isUser?'<div class="detail-copy">'+formatSkillReferences(body,n.skills,formatMessage):'<div class="detail-copy reply-prose">'+renderReply(body,{resolveAsset,resolveSvgAsset:replySvgAssetResolver(n),codeActions:true}))+'</div>':'')+
+      (a.previewUrl?'<a class="detail-file download-label" href="'+escape(a.url)+'" download="'+escape(n.title+'.'+a.url.split('.').at(-1))+'">下载原图 · '+Number(a.width)+' × '+Number(a.height)+'</a>':'')).join('')+
+    (userContext?contextMarkup(l,n,userContext,text=>formatSkillReferences(text,n.skills,formatMessage)):
+      body?(isUser?'<div class="detail-copy">'+formatSkillReferences(body,n.skills,formatMessage):'<div class="detail-copy reply-prose">'+renderReply(body,replyOptions))+'</div>':'')+
     (n.clarification?clarificationPanel(n,true):'')+
     (n.missing?.length?'<p class="context-note">有 '+n.missing.length+' 个附件暂时无法读取。</p>':'')+
     (context?'<aside class="detail-quote"><div class="quote-label">'+detailIcon('quote')+'引用内容</div>'+
       (message.quote?'<div class="detail-copy">'+formatSkillReferences(message.quote,undefined,formatMessage)+'</div>':'')+
-      '<div class="quote-sources">'+references.map(r=>{
-        const source=findNode(r.id).node,asset=source.assets[r.index??0];
-        const src=asset?.previewUrl||asset?.url||(source.file&&filePreviewKind(source.file.ext)==='image'?filePreviewURL(source.file):'');
-        const label=escape(targetCode(r.id)+' · '+source.title);
-        return '<button '+(src?'class="quote-thumbnail" ':'')+'data-source="'+escape(r.id)+'" title="'+label+'">'+(src?
-          '<img loading="lazy" src="'+escape(src)+'" alt="'+label+'">':detailIcon('image')+label)+'</button>';
-      }).join('')+'</div></aside>':'')+
-    '</div>'+(footer?'<footer class="node-actions">'+footer+'</footer>':''),'node-detail'+(hasImage?' image-preview-detail':''));
-  $('dialogTitle').innerHTML=escape(code)+'<span aria-hidden="true">/</span>'+escape(role);
+      quoteSources(references)+'</aside>':'')+
+    '</div>'+(footer?'<footer class="node-actions">'+footer+'</footer>':''),variant);
+  if(!reader&&!readingReply)$('dialogTitle').innerHTML=escape(code)+'<span aria-hidden="true">/</span>'+escape(role);
+  if(readingReply){
+    const prose=$('dialogBody').querySelector('.detail-copy.reply-prose');
+    if(prose){
+      const modal=$('modal'),length=prose.textContent.trim().length;
+      if(nodeAuthor(l,n)==='Codex')mountReplyGalleries(modal,prose);
+      const wide=prose.querySelector('tr>:nth-child(3)')||prose.querySelectorAll('.reply-code').length>1;
+      const long=length>=300||prose.querySelector('table,pre');
+      modal.classList.toggle('compact-reader',!wide&&!long&&!context&&length<=110&&!prose.querySelector('img'));
+      if(wide||long)modal.classList.add(wide?'wide-reader':'long-reader');
+      disposeReader=mountReaderNavigation(modal,prose,JSON.stringify([projectId,id]),body);
+    }
+  }
+  $('dialogBody').scrollTop=0;
   $('dialogBody').querySelectorAll('[data-edit-image]').forEach(b=>b.onclick=()=>editImage(id,Number(b.dataset.editImage),b.querySelector('img')));
   if($('modalLocate'))$('modalLocate').onclick=()=>showTranscript(l,n);
   if($('modalFork'))$('modalFork').onclick=()=>{$('modal').close();fork(id);};
@@ -4000,7 +4372,24 @@ async function copyReplySvg(button){
   clearTimeout(replyCopyTimers.get(button));
   replyCopyTimers.set(button,setTimeout(()=>{delete button.dataset.copyStatus;},1600));
 }
+function previewReplyLink(e,link){
+  if(e.defaultPrevented||e.button!==0||e.metaKey||e.ctrlKey||e.shiftKey||e.altKey)return;
+  const url=link.getAttribute('href');
+  if(link.origin!==location.origin||!/^\/?(?:uploads|media|artifacts|assets)\//.test(url))return;
+  const ext=fileExtension(url),name=link.download||url.split('/').pop();
+  const file={url,name,ext};
+  if(filePreviewKind(ext)==='image'){
+    e.preventDefault();
+    previewImage(filePreviewURL(file),name,notice,link.querySelector('img'),file);
+  }else if(artifactFilename(url)){
+    e.preventDefault();
+    const heading=filePreviewKind(ext)||ext==='zip'?'':'<p>此格式暂不支持预览，可下载原文件查看。</p>';
+    showFileDetail(file,name,heading,null,null,showLinkedFile);
+  }
+}
 async function handleReplyBlockClick(e){
+  const link=e.target.closest('.reply-prose a.detail-file[download],.reply-prose a.reply-image-link');
+  if(link){previewReplyLink(e,link);return;}
   const svg=e.target.closest('.reply-svg-copy');
   if(svg){await copyReplySvg(svg);return;}
   const button=e.target.closest('[data-reply-wrap],[data-reply-copy]');
@@ -4154,12 +4543,14 @@ function showTranscript(l,n){
     const turn=x.turnId?'第 '+rounds.get(x.turnId)+' 轮':x.kind==='conversationImage'?'所属轮次未标明':'轮次待归位';
     const current=x.id===n?.id;
     const resolveMessageAsset=x.attachments?.length?replyAssetResolver([x],resolveAsset):resolveAsset;
+    const context=x.kind==='inputText'&&parseUserContext(x.prompt||'');
     const images=x.assets.map(a=>'<button class="flow-image" data-flow-node="'+escape(x.id)+'" aria-label="查看图片与引用选项"><img loading="lazy" alt="'+escape(x.title)+'" src="'+escape(a.previewUrl||a.url)+'"></button>').join('');
     return '<section class="turn-entry '+(current?'current-turn':'')+'"><strong>'+turn+' · '+escape(x.title)+'</strong>'+
-      (nodeAuthor(l,x)==='User'?((x.prompt?'<p>'+formatSkillReferences(x.prompt,x.skills)+'</p>':'')+(x.reply?'<p>'+formatSkillReferences(x.reply,x.skills)+'</p>':'')):
+      (context?contextMarkup(l,x,context,text=>formatSkillReferences(text,x.skills),true)+(x.reply?'<p>'+formatSkillReferences(x.reply,x.skills)+'</p>':''):
+        nodeAuthor(l,x)==='User'?((x.prompt?'<p>'+formatSkillReferences(x.prompt,x.skills)+'</p>':'')+(x.reply?'<p>'+formatSkillReferences(x.reply,x.skills)+'</p>':'')):
         '<div class="reply-prose">'+renderReply([...new Set([x.prompt,x.reply].filter(Boolean))].join('\n\n'),{resolveAsset:resolveMessageAsset,resolveSvgAsset:replySvgAssetResolver(x),codeActions:true})+'</div>')+images+'</section>';
   });
-  showDialog(l.title+' · 对话流','<div class="turn-list" data-lane="'+escape(l.id)+'" data-node-id="'+escape(n?.id||'')+'">'+(rows.join('')||'暂无消息')+'</div>'+(n?'<button id="backDetail" class="subtle">返回节点</button>':''));
+  showDialog(displayedTitles(state.lanes).get(l)+' · 对话流','<div class="turn-list" data-lane="'+escape(l.id)+'" data-node-id="'+escape(n?.id||'')+'">'+(rows.join('')||'暂无消息')+'</div>'+(n?'<button id="backDetail" class="subtle">返回节点</button>':''));
   $('dialogBody').querySelector('.current-turn')?.scrollIntoView({block:'center'});
   if(n)$('backDetail').onclick=()=>detail(n.id);
   $('dialogBody').querySelectorAll('[data-flow-node]').forEach(b=>b.onclick=()=>detail(b.dataset.flowNode));
@@ -4807,7 +5198,7 @@ async function submitToLane(sourceLane,refs,prompt,drop,endpoint,quote='',editor
   const sources=refs.filter(r=>!r.editGuide).map(r=>({id:r.id,index:r.index}));
   let lane=sourceLane;
   if(!target){
-    lane={id:uid(),code:nextCode(),kind:'real',threadId:result.id,startTurn:result.turnId,parent:branch?drop.textSource:null,title:result.name||prompt.slice(0,48),
+    lane={id:uid(),code:nextCode(),kind:'real',threadId:result.id,startTurn:result.turnId,parent:branch?drop.textSource:null,title:result.name||threadTitle(payload.prompt,branch?'branch':'new'),
       grid:true,origin:{x:drop.x-WIDTH/2,y:drop.y},sources,nodes:[]};
     state.lanes.push(lane);
   }else{
@@ -4861,7 +5252,7 @@ composer.onsubmit=async(e)=>{
           if(invalid.has(group.startTurn)){group.startTurn=result.turnId;delete group.redoAwaitingStart;}
         }
       }else{
-        Object.assign(lane,{kind:'real',threadId:result.id,startTurn:result.turnId,title:'重做分支 · '+prompt.slice(0,32),
+        Object.assign(lane,{kind:'real',threadId:result.id,startTurn:result.turnId,title:result.name||threadTitle(prompt,'redo'),
           grid:true,origin:{x:drop.x,y:drop.y}});
         state.lanes.push(lane);
       }
@@ -4922,7 +5313,7 @@ composer.onsubmit=async(e)=>{
       const endpoint=textRequest||drop.localOnly&&!parent&&drop.skills?.length?'text':'generate';
       const result=await sendDraft(endpoint,{prompt,refs:refs.filter(r=>r.asset).map(r=>r.asset.key),...(drop.model?{model:drop.model}:{}),
         parent:branch?{threadId:branch.threadId,turnId:branch.turnId}:null});
-      lane.threadId=result.id;lane.startTurn=result.turnId;lane.generation={turnId:result.turnId,status:'inProgress',textMode:endpoint==='text'};lane.title=result.name||prompt.slice(0,48);
+      lane.threadId=result.id;lane.startTurn=result.turnId;lane.generation={turnId:result.turnId,status:'inProgress',textMode:endpoint==='text'};lane.title=result.name||threadTitle(prompt,branch?'branch':'new');
       lane.grid=true;lane.origin={x:drop.x-WIDTH/2,y:drop.y};
       lane.nodes=[{id:lane.id+'_'+result.turnId,turnId:result.turnId,title:'你 · 文字',prompt,assets:[],status:'inProgress'}];
     }else{
@@ -4976,6 +5367,7 @@ function paintCardMagnet(id,[x,y]){
   const body=nodeElement(id)?.querySelector('.card-surface > .pic');
   if(!body)return false;
   body.style.translate=x.value||y.value?(x.value*1.5)+'px '+(y.value*1.5)+'px':'';
+  imageLens.refresh();
   return true;
 }
 function animateCardMagnets(now){
@@ -5030,8 +5422,8 @@ function aimCardMagnet(event,point){
   const card=target.closest(magneticCard)||(background?nearbyMagneticCard(point):null);
   const id=card?.dataset.node;
   if(id!==magnetCard)releaseCardMagnet();
-  if(!card)return;
-  if(target.closest('.port,.pin-media :is(video,a,button),.video-stage,.audio-controls,[data-reply-copy],.reply-svg-copy,.clarification-panel :is(button,textarea)')){
+  if(!card||card.classList.contains('strip-photo'))return;
+  if(target.closest('.port,.file-download,.pin-media :is(video,a,button),.video-stage,.audio-controls,.doc-next,[data-reply-copy],.reply-svg-copy,.clarification-panel :is(button,textarea)')){
     // Keep any control beneath the pointer where it is until the pointer moves away.
     for(const spring of cardMagnets.get(id)||[]){spring.target=spring.value;spring.velocity=0;}
     return;
@@ -5927,14 +6319,18 @@ const documentLabels=new Map(Object.entries({
   md:'Markdown 文档',markdown:'Markdown 文档',zip:'ZIP 压缩包',pdf:'PDF 文档',
   docx:'Word 文档',xlsx:'Excel 表格',pptx:'PowerPoint 演示文稿'
 }));
+function formatFileSize(size){
+  if(size<1024)return size+' B';
+  return new Intl.NumberFormat('zh-CN',{maximumFractionDigits:1}).format(
+    size>=1048576?size/1048576:Math.ceil(size/1024))+(size>=1048576?' MB':' KB');
+}
 function assetDescription(item){
   if(normalizePin(item.resource))return 'Pinterest · '+(item.resource.type==='video'?'视频':'图片');
   const ext=item.ext||fileExtension(item.name);
   const kind=({image:'图片',video:'视频',audio:'音频',text:'文本'})[filePreviewKind(ext)]||'文件';
   const type=documentLabels.get(ext)||(ext==='file'?'文件':ext.toUpperCase()+' '+kind);
   if(!Number.isFinite(item.size))return type;
-  return type+' · '+new Intl.NumberFormat('zh-CN',{maximumFractionDigits:1}).format(
-    item.size>=1048576?item.size/1048576:Math.ceil(item.size/1024))+(item.size>=1048576?' MB':' KB');
+  return type+' · '+formatFileSize(item.size);
 }
 function assetCard(item,project,projectKey){
   const button=document.createElement('button');
@@ -6687,13 +7083,13 @@ $('nodes').addEventListener('click',e=>{
     const turnId=lane&&allBoardNodes(lane).find(n=>n.id===el.dataset.node)?.turnId;
     if(!turnId)return;
     showTurnControls(el);
-    const open=foldedProgress.get(lane)===turnId;
-    if(open)foldedProgress.delete(lane);else foldedProgress.set(lane,turnId);
+    const open=expandedProgress.get(lane)!==turnId;
+    if(open)expandedProgress.set(lane,turnId);else expandedProgress.delete(lane);
     el.querySelector('.progress-toggle').setAttribute('aria-expanded',String(open));
     el.querySelector('.progress-details').hidden=!open;
     return;
   }
-  if(e.target.closest('[data-video-play]')){
+  if(e.target.closest('[data-video-play],.video-stage video:not([controls])')){
     el.querySelector('video').play().catch(()=>notice('视频无法播放，可打开详情下载原文件。'));
     return;
   }
@@ -6706,7 +7102,11 @@ $('nodes').addEventListener('error',e=>{
 },true);
 for(const event of ['play','pause','ended']){
   $('nodes').addEventListener(event,e=>{
-    if(e.target.matches('.video-stage video'))e.target.parentElement.querySelector('[data-video-play]').hidden=!e.target.paused&&!e.target.ended;
+    if(e.target.matches('.video-stage video')){
+      const video=e.target;
+      video.controls=!video.ended;
+      video.parentElement.querySelector('[data-video-play]').hidden=video.controls;
+    }
   },true);
 }
 const marquee=document.createElement('div');
@@ -6758,6 +7158,7 @@ function startDragCopy(g){
   return true;
 }
 function clearGesture(keepCopy=false){
+  imageLens.reset();
   if(gesture?.geometryFrame){
     cancelAnimationFrame(gesture.geometryFrame);
     updateDragGeometry(gesture);
@@ -6823,7 +7224,7 @@ viewport.addEventListener('pointerdown',e=>{
     lastTap=null;return;
   }
   if(e.button===0&&!hand&&!space)bringLaneForward(el?.dataset.lane||target.closest('[data-group]')?.dataset.group);
-  if(target.closest('.pin-media :is(a,button),[data-video-play],.audio-controls,.progress-heading,.guide-notes'))return;
+  if(target.closest('.file-download,.pin-media :is(a,button),[data-video-play],.audio-controls,.progress-heading,.guide-notes,.doc-next'))return;
   if(!e.altKey&&target.closest('.pin-media video,.video-stage'))return;
   if(target.closest('.turn-controls'))return;
   if(target.closest('.group-actions,[data-remove-group],[data-rename-thread],[data-fold-lane]'))return;
@@ -6848,6 +7249,14 @@ viewport.addEventListener('pointerdown',e=>{
   gesture.copy=kind==='node'&&e.altKey&&!state.draft&&Boolean(el?.querySelector('.card-surface'));
   if(kind==='collection')selectCollection(collection);
   if(kind==='node'||kind==='collection'){
+    if(kind==='node'&&e.pointerType==='touch'){
+      const press=gesture;
+      imageLens.arm(e,()=>{
+        if(gesture!==press||press.moved||touches.size!==1)return false;
+        press.kind='lens';lastTap=null;
+        return true;
+      });
+    }
     const ids=kind==='collection'?collection.members:!state.draft&&state.selected.some(r=>r.id===id)?state.selected.map(r=>r.id):[id];
     gesture.members=ids.filter(key=>position(key)).map(key=>({id:key,...position(key)}));
   }
@@ -6875,8 +7284,10 @@ viewport.addEventListener('pointermove',e=>{
     prepareOverviewZoom();syncCamera();return;
   }
   if(g.pointer!==e.pointerId)return;
+  if(g.kind==='lens'){imageLens.move(e);return;}
   const dx=p.x-g.start.x,dy=p.y-g.start.y;
   if(!g.moved && Math.hypot(dx,dy)<3)return;
+  if(!g.moved&&e.pointerType==='touch')imageLens.reset();
   if(!g.moved&&g.copy&&!startDragCopy(g)){clearGesture();return;}
   g.moved=true;
   if(g.kind==='resizeLane'){
@@ -6906,6 +7317,7 @@ viewport.addEventListener('pointerup',e=>{
   const g=gesture;if(!g)return;
   if(g.kind==='pinch'){clearGesture();save();return;}
   if(g.pointer!==e.pointerId)return;
+  if(g.kind==='lens'){clearGesture();return;}
   if(g.kind==='pan'&&g.moved){
     clearGesture(true);lastTap=null;return;
   }
@@ -6938,9 +7350,13 @@ viewport.addEventListener('pointerup',e=>{
   if(g.kind==='node'&&!g.moved&&!g.el.matches('.pending-card,.delivery-card')){
     const n=findNode(g.id).node,idx=n.activeAsset||0;
     const now=performance.now();
-    if((n.assets.length||n.kind==='canvasText'||n.pin?.type==='image')&&lastTap?.id===g.id&&now-lastTap.at<420&&Math.hypot(p.x-lastTap.x,p.y-lastTap.y)<14){
+    // Pointer capture can retarget the native dblclick to the empty viewport.
+    // Resolve the same node as the first tap before a blank draft can open.
+    if(!g.multi&&lastTap?.id===g.id&&now-lastTap.at<420&&Math.hypot(p.x-lastTap.x,p.y-lastTap.y)<14){
       lastTap=null;
-      if(n.kind==='canvasText')editCanvasText(g.id);else editImage(g.id,idx);
+      if(n.kind==='canvasText')editCanvasText(g.id);
+      else if(n.assets.length||n.pin?.type==='image')editImage(g.id,idx);
+      else detail(g.id);
       return;
     }
     lastTap={id:g.id,at:now,x:p.x,y:p.y};
@@ -6948,6 +7364,8 @@ viewport.addEventListener('pointerup',e=>{
       const others=g.multi?state.selected.filter(r=>r.id!==g.id):[];
       state.selected=g.multi&&others.length!==state.selected.length?others:[...others,{id:g.id,index:idx}];
       highlightSelection(state.selected);save();
+      // Messages follow image selection. File summaries and retry cards keep direct access.
+      if(!g.multi&&!g.copy&&(n.file||n.expansionIssue)&&readMessage(g.id))lastTap=null;
       return;
     }
     if(n.assets.length||(g.multi||state.draft)&&resolveReference({id:g.id,index:idx})){
@@ -6962,7 +7380,7 @@ viewport.addEventListener('pointerup',e=>{
 viewport.addEventListener('pointerleave',()=>{canvasPointer=null;cutDraftWire.hidden=true;releaseCardMagnet();});
 viewport.addEventListener('pointercancel',e=>{touches.delete(e.pointerId);clearGesture();save();});
 viewport.addEventListener('dblclick',e=>{
-  if(textDraft||document.querySelector('dialog[open]')||e.target.closest('.pin-media :is(video,a,button),.video-stage,.audio-controls,[data-reply-copy],.reply-svg-copy,.clarification-panel :is(button,textarea)'))return;
+  if(textDraft||document.querySelector('dialog[open]')||e.target.closest('.file-download,.pin-media :is(video,a,button),.video-stage,.audio-controls,.doc-next,[data-reply-copy],.reply-svg-copy,.clarification-panel :is(button,textarea)'))return;
   const card=e.target.closest('.card');
   if(card&&e.target.closest('.pic')){
     const n=findNode(card.dataset.node)?.node;
@@ -6977,7 +7395,7 @@ document.addEventListener('keydown',e=>{
   if(document.querySelector('dialog[open]')||e.isComposing)return;
   if(coachPanel?.key(e))return;
   if(e.key==='Escape'){if(gesture)clearGesture();else if(pendingMenu)closeMenu();else if(textDraft)closeCanvasText();else if(textTool)chooseCanvasTool(false);else if(state.draft)cancelDraft();return;}
-  if(e.defaultPrevented||e.target.closest('input,textarea,select,video,[data-video-play],.audio-controls,[contenteditable]'))return;
+  if(e.defaultPrevented||e.target.closest('input,textarea,select,video,[data-video-play],.audio-controls,.doc-next,[contenteditable]'))return;
   if(!e.repeat&&(e.metaKey||e.ctrlKey)&&!e.shiftKey&&!e.altKey&&e.key.toLowerCase()==='z'&&nodeUndo.length&&!state.draft&&!busy&&!gesture){
     e.preventDefault();undoNodeRemoval();return;
   }
@@ -6990,8 +7408,8 @@ document.addEventListener('keydown',e=>{
     e.preventDefault();
     const focusId=e.target.closest('.card')?.dataset.node;
     const id=focusId||(!state.draft&&state.selected.length===1?state.selected[0].id:null);
-    if(!e.shiftKey&&!gesture&&!pendingMenu&&id&&nodeElement(id)?.querySelector('.pic > :is(.textpic:not(.artifact-card), img:not(.doc-cover),.clarification-panel,.pin-media)')){
-      if(!e.repeat)previewNode(id);
+    if(!e.shiftKey&&!gesture&&!pendingMenu&&id&&nodeElement(id)?.querySelector('.pic > :is(.textpic:not(.artifact-card),.file-summary,img:not(.doc-cover),.clarification-panel,.pin-media)')){
+      if(!e.repeat){lastTap=null;previewNode(id);}
       return;
     }
     if(!space){viewport.focus({preventScroll:true});space=true;setHand(hand);}

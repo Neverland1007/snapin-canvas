@@ -1,4 +1,8 @@
 import MarkdownIt from 'markdown-it';
+export {mountReaderNavigation} from './reader-navigation.js';
+export {mountReplyGalleries} from './reply-gallery.js';
+export {threadTitle,displayedTitles} from './thread-title.mjs';
+export {parseUserContext,contextExcerpt,contextImages,numberedCaptions} from './message-context.js';
 
 const md = new MarkdownIt({html:false, linkify:true});
 md.linkify.set({fuzzyLink:false, fuzzyEmail:false});
@@ -108,6 +112,9 @@ md.core.ruler.push('board_links', state => {
           svgCopyAttrs(name,href,env);
         token.attrs = copy || destination(href, env);
         token.tag = linkTag = copy ? 'button' : token.attrs.length ? 'a' : 'span';
+        if(linkTag==='span'&&!env.compact&&/^(?:\/|\.\.?\/)[^?#]+\.(?:png|jpe?g|webp|gif|zip|mp4|md|markdown|pdf)$/i.test(href)){
+          token.attrs=[['class','reply-unavailable'],['title','此附件未关联到画布，无法预览或下载']];
+        }
       } else if (token.type === 'link_close') {
         token.tag = linkTag || 'span';
         linkTag = null;
@@ -168,20 +175,126 @@ for (const type of ['fence','code_block']) {
   md.renderer.rules[type] = (tokens, index, options, env, renderer) => env.codeActions
     ?renderCodePanel(tokens[index]):renderCode(tokens, index, options, env, renderer);
 }
+// Preserve paragraph gaps and the author's list numbering without the extra
+// margins and indentation of the full Markdown transcript.
+function conversationText(tokens, styled=false) {
+  const lines=[];
+  let end=0,marker='';
+  for(const [i,token] of tokens.entries()){
+    if(token.type==='list_item_open')marker=token.info?token.info+token.markup+' ':'• ';
+    if(token.type!=='inline')continue;
+    if(lines.length&&token.map&&token.map[0]>end)lines.push('');
+    const line=token.children.map(child=>{
+      if(child.type==='softbreak'||child.type==='hardbreak')return '\n';
+      if(styled&&child.type==='strong_open')return '<strong>';
+      if(styled&&child.type==='strong_close')return '</strong>';
+      return styled?escape(child.content):child.content;
+    }).join('');
+    lines.push(marker+(styled&&tokens[i-1]?.type==='heading_open'?'<strong>'+line+'</strong>':line));
+    marker='';
+    if(token.map)end=token.map[1];
+  }
+  return lines.join('\n').trim();
+}
+
+// Card-only excerpts. These are unescaped source strings, never replacements for the reply.
+function replyOutline(tokens) {
+  const short = s => s && s.length <= 34 && /[\p{L}\p{N}]/u.test(s) &&
+    !/[?？\r\n<>]|https?:|www\.|(?:^|\s)\/\S/i.test(s);
+  const plain = children => children.every(c => /^(?:text|(?:strong|em)_(?:open|close))$/.test(c.type))
+    ? children.map(c => c.content).join('').trim() : '';
+  const headings = [], lists = [];
+  let lead = '', mentions = 0;
+  for (let i = 0; i < tokens.length; i++) {
+    const t = tokens[i];
+    if (t.level === 0 && (t.type === 'ordered_list_open' || t.type === 'bullet_list_open')) lists.push([]);
+    if (t.type !== 'inline') continue;
+    const parts = t.children.filter(c => c.type !== 'text' || c.content.trim());
+    const text = plain(t.children);
+    const prev = tokens[i-1];
+    mentions += (t.content.match(/推荐/g) || []).length;
+    if (t.level === 1 && prev.type === 'heading_open' && short(text) && !/推荐/.test(text)) {
+      headings.push({text, rank:Number(prev.tag.slice(1)), first:i === 1});
+    }
+    // Only sibling, top-level items with explicit bold labels form one group.
+    if (t.level === 3 && tokens[i-2]?.type === 'list_item_open' && lists.length) {
+      const label = parts[0]?.type === 'strong_open' && parts[1]?.type === 'text' &&
+        parts[2]?.type === 'strong_close' && parts[1].content.trim();
+      lists.at(-1).push(short(label) && !/[?？]|推荐/.test(t.content) ? label : null);
+    }
+    if (t.level !== 1 || prev.type !== 'paragraph_open' || !text.includes('推荐')) continue;
+    // Don't turn a conditional, negative or disputed choice into an unconditional one.
+    const sentence = text.split('。')[0];
+    if (/[?？]|如果|除非|仅[当限]|前提|但|不过|不建议|并非|不推荐|暂缓|改为|撤回|更正|不再|取决于|仅适用|只适合/.test(text)) continue;
+    let choice = sentence.replace(/^(?:做了|已完成)[一二三四五六七八九十\d ]+版设计稿，/,'');
+    if (parts[2]?.type === 'strong_close' && /^，/.test(parts[3]?.content || '')) choice = parts[1].content;
+    if (parts[3]?.type === 'strong_close' && /^，/.test(parts[4]?.content || '')) choice = sentence.split('，')[0];
+    if (/^(?:我个人|个人|我)?(?:更|最|优先)?推荐[：:\s]*(?:方向|方案|第|[A-Z0-9])/.test(choice) &&
+        short(choice) && !/[，,；;]/.test(choice)) lead = choice;
+  }
+  if (mentions !== 1 || tokens.some(t=>t.type==='inline' && /撤回|更正|改选|收回.{0,4}建议/.test(t.content))) lead = '';
+  const first = headings[0];
+  if (!lead && first?.first && headings.slice(1).every(h => h.rank > first.rank)) {
+    lead = first.text;
+    headings.shift();
+  }
+  const rank = headings.reduce((min,h) => Math.min(min,h.rank),Infinity);
+  const sections = headings.filter(h => h.rank === rank).map(h => h.text);
+  const list = lists.find(group => group.length >= 2 && group.slice(0,3).every(Boolean));
+  const items = (sections.length >= 2 ? sections : list || []).slice(0,3);
+  return lead || items.length ? {lead, items} : null;
+}
+
+function previewOutline(tokens,outline){
+  const intro=tokens[0]?.type==='paragraph_open'&&tokens[1].type==='inline'?
+    conversationText([tokens[1]]).replace(/。$/,''):'';
+  const lead=outline.lead||(intro.length<=30&&!/[。！？\n]/.test(intro)?intro:'');
+  const numbered=/^(?:\d+[.、)）]|[一二三四五六七八九十]+、|[（(][一二三四五六七八九十\d]+[）)])/;
+  return '<span class="card-outline">'+(lead?'<strong>'+escape(lead)+'</strong>':'')+
+    outline.items.map(s=>'<span class="outline-item'+(numbered.test(s)?' numbered':'')+'"><span>'+escape(s)+'</span></span>').join('')+
+    '<span class="outline-more">按空格查看全文</span></span>';
+}
+
+// For source buttons only. Never use this excerpt as quoted content or in a prompt.
+export function replyExcerpt(text) {
+  const tokens=md.parse((text||'').slice(0,1200),{compact:true});
+  const outline=replyOutline(tokens);
+  if(outline?.items.length)return [outline.lead,...outline.items].filter(Boolean).join(' · ');
+  return (conversationText(tokens)||tokens.find(t=>t.type==='fence'||t.type==='code_block')?.content||'')
+    .replace(/\s+/g,' ').trim().slice(0,160);
+}
+
 export function renderReply(text, env = {}) {
   env = {...env};
+  // Only canvas thumbnails use a shortened rendering. Reading surfaces keep the full structure.
   if (!env.compact) return md.render(text || '', env);
   const tokens = md.parse(text || '', env);
   const firstCode = tokens.findIndex(t=>t.type==='fence'||t.type==='code_block');
+  const hasAction=tokens.some(t=>t.children?.some(c=>c.tag==='button'||c.meta?.svgCopy));
+  const hasTable=tokens.some(t=>t.type==='table_open');
   let image='';
   if(env.resolveAsset){
     for(const token of tokens.flatMap(t=>t.children||[])){
       if(token.type==='image'&&(image=renderBoardImage(token,md.options,env,md.renderer)))break;
     }
   }
-  if (firstCode===-1&&!image) return md.renderer.render(tokens, md.options, env);
+  const rich=env.renderRich||(html=>html);
+  if (firstCode===-1&&!image) {
+    const outline=env.renderMessage&&text.length>=90?replyOutline(tokens):null;
+    if(outline?.items.length&&!hasAction&&(!hasTable||text.length>600)){
+      return env.renderMessage(previewOutline(tokens,outline));
+    }
+    if(env.renderMessage&&!hasTable&&!hasAction){
+      const body=conversationText(tokens,true);
+      if(body)return env.renderMessage(body);
+    }
+    if(outline?.lead&&hasTable&&!hasAction){
+      return rich('<p class="outline-lead">'+escape(outline.lead)+'</p>'+md.renderer.render(tokens, md.options, env));
+    }
+    return rich(md.renderer.render(tokens, md.options, env));
+  }
   const intro = (firstCode===-1?tokens:tokens.slice(0,firstCode)).filter(t=>t.type==='inline')
     .map(t=>md.renderer.renderInline(image?t.children.filter(child=>child.type!=='image'):t.children, md.options, env)).join(' ').trim();
-  return '<div class="reply-card-preview">'+(intro?'<div class="reply-card-intro">'+intro+'</div>':'')+
-    (firstCode===-1?'':renderCodePanel(tokens[firstCode],true,env))+image+'</div>';
+  return rich('<div class="reply-card-preview">'+(intro?'<div class="reply-card-intro">'+intro+'</div>':'')+
+    (firstCode===-1?'':renderCodePanel(tokens[firstCode],true,env))+image+'</div>');
 }

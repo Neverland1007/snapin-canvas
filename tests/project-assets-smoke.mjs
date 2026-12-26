@@ -257,7 +257,9 @@ try{
   await dropped.locator('[data-detail]').click();
   const detail=page.locator('#modal.image-preview-detail');
   await detail.waitFor();
-  assert.equal((await detail.evaluate(backdrop,'::backdrop'))[1],'blur(3px)');
+  assert.equal((await detail.evaluate(backdrop,'::backdrop'))[1],'blur(12px)');
+  assert.deepEqual(await detail.evaluate(el=>[getComputedStyle(el).backgroundColor,
+    getComputedStyle(el).borderRadius,document.activeElement.id]),['rgb(28, 28, 28)','21px','dialogBody']);
   await detail.locator('[data-edit-image]').first().click();
   const editor=page.locator('dialog.image-editor');
   await editor.waitFor();

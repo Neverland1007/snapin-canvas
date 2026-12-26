@@ -29,7 +29,8 @@ try{
   const makeNode=i=>({id:'item'+i,turnId:'turn'+i,kind:i%2?'inputText':'generatedImage',status:'completed',title:i%2?'你 · 文字':'Codex · 生成图',prompt:'探索角色造型 '+i,assets:i%2?[]:[{key:'sample/fox',url:'assets/fox.jpg'}]});
   const lane={id:'one',kind:'chatgpt',title:'早期对话',code:'A',grid:true,origin:{x:60,y:110},nodes:Array.from({length:66},(_,i)=>makeNode(i+1))};
   const other={...lane,id:'two',kind:'real',code:'B',title:'另一条对话',threadId:'00000000-0000-4000-8000-000000000001',lastRunAt:Date.now(),clarificationsSynced:true,origin:{x:1040,y:110},nodes:[makeNode(101)]};
-  const board={lanes:[lane,other],selected:[],positions:{},prompt:'',camera:{x:70,y:110,z:1},removedNodes:{item60:155}};
+  const snapshot={...lane,id:'copy',kind:'real',code:'C',title:'离线副本',snapshotThreadId:'00000000-0000-4000-8000-000000000002',origin:{x:2050,y:110},nodes:[makeNode(102)]};
+  const board={lanes:[lane,other,snapshot],selected:[],positions:{},prompt:'',camera:{x:70,y:110,z:1},removedNodes:{item60:155}};
   assert.equal((await api('write',{id:'default',name:'折叠验证',revision:0,board})).status,200);
   browser=await chromium.launch({channel:'chrome'});
   const p=await browser.newPage({viewport:{width:1440,height:900},deviceScaleFactor:2});
@@ -44,6 +45,19 @@ try{
   const group=p.locator('[data-group=one]'),fold=group.locator('[data-fold-lane]'),cards=p.locator('#nodes .card[data-lane=one]');
   const read=async()=> (await (await api('read',{id:'default'})).json()).project;
   await fold.waitFor();
+  for(const [id,origin] of [['one',null],['two',other.threadId],['copy',snapshot.snapshotThreadId]]){
+    const frame=p.locator('[data-group='+id+']');
+    assert.equal(await frame.locator('[data-stream]').count(),1);
+    assert.equal(await frame.locator('[data-images-only]').count(),1);
+    const source=frame.locator('a[aria-label="打开 Codex 原对话"]');
+    assert.equal(await source.count(),origin?1:0);
+    if(origin)assert.equal(await source.getAttribute('href'),'codex://threads/'+origin);
+    assert.equal(await frame.locator('[data-rename-thread]').count(),id==='two'?1:0);
+  }
+  await p.locator('[data-group=copy] [data-stream]').dispatchEvent('click');
+  assert.equal(await p.locator('.turn-list[data-lane=copy] .turn-entry').count(),1);
+  assert.equal(await p.locator('#modal').evaluate(el=>getComputedStyle(el).backgroundColor),'rgb(28, 28, 28)');
+  await p.keyboard.press('Escape');
   assert.equal(await cards.count(),65);
   const frame=await group.boundingBox();
   await fold.click();
@@ -54,6 +68,12 @@ try{
   assert.ok((await group.boundingBox()).height<frame.height);
   assert.equal(await p.locator('[data-group=two] [data-fold-lane]').getAttribute('aria-pressed'),'false');
   await p.locator('[data-node=item37] .textpic').click();
+  assert.equal(await p.locator('[data-node=item37].selected').count(),1);
+  assert.equal(await p.locator('#modal[open]').count(),0);
+  await p.keyboard.press('Space');
+  await p.locator('#modal.message-reader[open]').waitFor();
+  assert.equal(await p.locator('#dialogBody').textContent(),'探索角色造型 37');
+  await p.keyboard.press('Escape');
   await p.keyboard.press('Backspace');
   assert.equal(await cards.count(),30);assert.equal(await cards.first().getAttribute('data-node'),'item35');
   await p.keyboard.press('Meta+z');assert.equal(await cards.first().getAttribute('data-node'),'item36');

@@ -281,7 +281,7 @@ function sampleCard(card,width,height){
   ctx.scale(2,2);
   const bounds=card.getBoundingClientRect(),scale=bounds.width/width;
   const local=r=>[(r.left-bounds.left)/scale,(r.top-bounds.top)/scale,r.width/scale,r.height/scale];
-  for(const el of card.querySelectorAll('.pic,img,video,.tag,.cap strong,.details,.textpic,.artifact-card small,.artifact-card strong')){
+  for(const el of card.querySelectorAll('.pic,img,video,.author-icon,.cap strong,.details,.textpic,.artifact-card small,.artifact-card strong')){
     const [x,y,w,h]=local(el.getBoundingClientRect()),css=getComputedStyle(el);
     if(!w||!h)continue;
     ctx.save();
@@ -291,7 +291,12 @@ function sampleCard(card,width,height){
     if(border){
       ctx.strokeStyle=css.borderTopColor;ctx.lineWidth=border*2;ctx.stroke();
     }
-    if(el.matches('img,video')){
+    if(el.matches('.author-icon')){
+      ctx.translate(x,y);ctx.scale(w/24,h/24);
+      ctx.strokeStyle=css.color;ctx.lineWidth=parseFloat(css.strokeWidth);
+      ctx.lineCap=ctx.lineJoin='round';
+      ctx.stroke(new Path2D(el.querySelector('path').getAttribute('d')));
+    }else if(el.matches('img,video')){
       try{ctx.drawImage(el,x,y,w,h);}catch{}
     }else if(el.firstChild?.nodeType===Node.TEXT_NODE){
       const node=el.firstChild;
@@ -436,7 +441,7 @@ export function imageEntryFrame(thumb,width,height,cx,cy){
 }
 
 // Space opens a temporary view. Its transform never updates the board camera.
-export function previewImage(url,title,notice,thumb){
+export function previewImage(url,title,notice,thumb,file){
   const dialog=document.createElement('dialog'),image=new Image(),depth=document.createElement('div');
   depth.className='viewer-depth';
   dialog.style.opacity='0';
@@ -472,8 +477,7 @@ export function previewImage(url,title,notice,thumb){
     dialog.remove();
   }
   dialog.onclose=cleanup;
-  dialog.oncancel=e=>{
-    e.preventDefault();
+  function dismiss(){
     if(closing)return;
     closing=true;
     stopZoom();
@@ -487,7 +491,8 @@ export function previewImage(url,title,notice,thumb){
     const shrink=image.animate([from,{...from,opacity:1,...end}],timing);
     const clear=depth.animate([{opacity:dim},{opacity:0}],timing);
     Promise.allSettled([shrink.finished,clear.finished]).then(cleanup);
-  };
+  }
+  dialog.oncancel=e=>{e.preventDefault();dismiss();};
   const limit=(value,bound)=>Math.max(-bound,Math.min(bound,value));
   function paint(){
     // Keep small images centered and prevent dragging an enlarged image offscreen.
@@ -537,6 +542,7 @@ export function previewImage(url,title,notice,thumb){
     }
   },{passive:false});
   dialog.onpointerdown=e=>{
+    if(e.target.closest('.viewer-actions'))return;
     if(closing||e.button!==0||!dialog.classList.contains('pannable')||drag)return;
     stopZoom();
     dialog.setPointerCapture(e.pointerId);
@@ -551,6 +557,18 @@ export function previewImage(url,title,notice,thumb){
   dialog.onlostpointercapture=()=>{drag=null};
   const resize=new ResizeObserver(paint);
   dialog.append(depth,image);
+  if(file){
+    dialog.autofocus=true;
+    const actions=document.createElement('div');
+    actions.className='viewer-actions';
+    actions.innerHTML='<a aria-label="下载原图" title="下载原图"></a><button class="preview-close" aria-label="关闭预览" title="关闭预览 (Esc)"></button>';
+    const download=actions.querySelector('a');
+    download.href=file.url;
+    download.download=file.name;
+    actions.querySelector('button').onclick=dismiss;
+    dialog.onclick=e=>{if(e.target===dialog&&!dialog.classList.contains('pannable'))dismiss();};
+    dialog.append(actions);
+  }
   document.body.append(dialog);
   dialog.showModal();
   resize.observe(image);
@@ -558,6 +576,16 @@ export function previewImage(url,title,notice,thumb){
   image.src=url;
   image.decode().then(reveal,()=>{
     if(closing)return;
+    if(file){
+      const error=document.createElement('p');
+      error.className='viewer-error';
+      error.setAttribute('role','status');
+      error.textContent='无法预览图片，可尝试下载原图';
+      image.hidden=true;
+      dialog.append(error);
+      dialog.style.opacity='1';
+      return;
+    }
     cleanup();
     notice('无法加载原图');
   });
@@ -664,6 +692,7 @@ function videoDialog(title,file,variant){
 
 export function previewVideo(file,openTrimmer,captureFrame){
   const {dialog,host}=videoDialog('视频预览',file,'video-preview-dialog');
+  dialog.focus({preventScroll:true});
   host.innerHTML='<div class="clip-screen"><video controls playsinline preload="metadata"></video></div>'+
     '<footer class="video-preview-actions">'+(captureFrame?'<button type="button" data-frame>截取当前帧</button>':'')+(openTrimmer?'<button type="button" data-trim>截取视频</button>':'')+'<a download>下载文件</a></footer>';
   const video=host.querySelector('video');
@@ -761,6 +790,7 @@ function elasticAudioSlider(root,onChange){
 }
 
 export function mountAudioCard(card,notify){
+  const compact=!!card.closest('.card-surface');
   const audio=card.querySelector('audio'),play=card.querySelector('.audio-play');
   const [elapsed,remaining]=card.querySelectorAll('.audio-times span');
   const format=seconds=>Math.floor(seconds/60)+':'+String(Math.floor(seconds%60)).padStart(2,'0');
@@ -773,7 +803,7 @@ export function mountAudioCard(card,notify){
     skip.forEach(button=>{button.disabled=!duration;});
     seek.input.max=duration||1;seek.setValue(audio.currentTime);
     elapsed.textContent=format(audio.currentTime);
-    remaining.textContent='−'+format(Math.max(0,duration-audio.currentTime));
+    remaining.textContent=compact?format(duration):'−'+format(Math.max(0,duration-audio.currentTime));
     seek.input.setAttribute('aria-valuetext',elapsed.textContent+' / '+format(duration));
   }
   function updatePlay(){
