@@ -71,6 +71,7 @@ try{
   publish();
   verifyStable('0.8.2');
   const created=await uploads();
+  assert.match(created,/Snapin-Canvas-Update-Fix-0\.8\.2\.zip/);
   assert.deepEqual(created.match(/^team-v.*$/gm),['team-v0.8.1','team-v0.8.2']);
   await assert.rejects(prepare('0.9.0-beta.1'),/请提供团队版版本/);
   verifyStable('0.8.2');

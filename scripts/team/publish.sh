@@ -8,6 +8,8 @@ set -euo pipefail
 tag="team-v$TEAM_VERSION"
 dist=dist/team
 label="Snapin-Canvas-Team-$TEAM_VERSION"
+repair="$dist/Snapin-Canvas-Update-Fix-$TEAM_VERSION.zip"
+unzip -tq "$repair"
 unzip -tq "$dist/$label.zip"
 channel=refs/heads/team-updates
 previous=$(git ls-remote origin "$channel")
@@ -36,6 +38,6 @@ if [[ -n "$previous" ]]; then
 else
   commit=$(git commit-tree "$tree" -m "Team $TEAM_VERSION")
 fi
-gh release create "$tag" "$dist/canvas.gz" "$dist/$label.zip" "$dist/stable.json" \
+gh release create "$tag" "$dist/canvas.gz" "$dist/$label.zip" "$dist/stable.json" "$repair" \
   --target "$GITHUB_SHA" --latest=false --title "Snapin Canvas Team $TEAM_VERSION" --notes "$TEAM_NOTES"
 git push origin "$commit:$channel"

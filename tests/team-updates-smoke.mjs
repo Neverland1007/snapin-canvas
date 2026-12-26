@@ -17,9 +17,14 @@ const home=await mkdtemp(join(tmpdir(),'team-update-smoke-'));
 const {privateKey:key}=generateKeyPairSync('ed25519');
 const data=join(home,'团队测试');
 const notes=['缩放大画板时，图片显示更流畅','支持沉浸式图片预览','优化图片编辑器的进入和返回动效'];
+let outage=false,checks=0;
 let envelope,payload,server,browser,tab,upload,holdDownload,downloads=0;
 const feed=createServer((req,res)=>{
-  if(req.url==='/stable.json')return res.end(JSON.stringify(envelope));
+  if(req.url==='/stable.json'){
+    checks++;
+    if(outage)return req.socket.destroy();
+    return res.end(JSON.stringify(envelope));
+  }
   if(req.url==='/team-v'+envelope.release.version+'/canvas.gz'){
     downloads++;
     if(holdDownload){
@@ -136,9 +141,23 @@ try{
   console.log('PASS fresh install, MCP reuse, legacy guard, origin/token checks, blank project and current version');
   release('0.8.1');
   const valid=envelope;
+  outage=true;
+  const startChecks=checks;
+  await clickLogo();
+  assert.equal(checks-startChecks,3);
+  assert.equal(await tab.locator('#updateTitle').innerText(),'网络连接异常，请稍后重试');
+  assert.equal(await button.innerText(),'重新检查');
+  assert(await tab.locator('#updateFooter').isHidden());
+  await pause(850);
+  await testShot('network-failure');
+  outage=false;
+  await tab.evaluate(()=>window.dispatchEvent(new Event('online')));
+  await tab.locator('#updateLater').waitFor();
+  await tab.locator('#updateClose').click();
+  console.log('PASS offline retry budget, network title and online recovery');
   envelope={...valid,signature:'tampered'};
   await clickLogo();
-  assert.equal(await tab.locator('#updateTitle').innerText(),'暂时无法确认最新版本');
+  assert.equal(await tab.locator('#updateTitle').innerText(),'更新信息验证失败');
   assert.equal(await button.innerText(),'重新检查');
   assert.equal(await tab.locator('#updateMessage').textContent(),'');
   assert(await tab.locator('#updateFooter').isHidden());

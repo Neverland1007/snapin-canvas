@@ -4,7 +4,9 @@ import {gunzip} from 'node:zlib';
 import {promisify} from 'node:util';
 import {lstat,mkdir,mkdtemp,readFile,rename,rm,writeFile} from 'node:fs/promises';
 import {dirname,join} from 'node:path';
+import {download} from './update-network.mjs';
 
+export {download};
 const unpack=promisify(gunzip);
 export const maxBytes=64*1024*1024;
 export const digest=bytes=>createHash('sha256').update(bytes).digest('hex');
@@ -19,6 +21,7 @@ export function newer(a,b){
   return false;
 }
 export function manifest(envelope,key){
+  if(!envelope||typeof envelope!=='object')throw Error('更新清单格式无效');
   const {release,signature}=envelope;
   const pub=createPublicKey(key);
   if(pub.asymmetricKeyType!=='ed25519'||typeof signature!=='string'||
@@ -79,32 +82,6 @@ export async function current(root){
   return {version,id,sha256};
 }
 
-export async function download(location,limit,progress,cancel){
-  const url=new URL(location);
-  // HTTP is only for an isolated local feed, never a remote mirror.
-  if(url.username||url.password||!(url.protocol==='https:'||
-    (url.hostname==='127.0.0.1'&&url.protocol==='http:')))throw Error('更新地址无效');
-  const timeout=AbortSignal.timeout(progress?120000:10000);
-  const signal=cancel?AbortSignal.any([timeout,cancel]):timeout;
-  let response=await fetch(url,{signal,redirect:'manual',cache:'no-store'});
-  if(response.status===302&&url.hostname==='github.com'){
-    const next=new URL(response.headers.get('location'));
-    if(next.protocol!=='https:'||next.hostname!=='release-assets.githubusercontent.com')throw Error('下载来源无效');
-    response=await fetch(next,{signal,redirect:'error'});
-  }
-  if(response.status!==200||Number(response.headers.get('content-length'))>limit)
-    throw Error('无法下载团队更新，请稍后再试');
-  let count=0;
-  const buffers=[];
-  for await(const bytes of response.body){
-    count+=bytes.length;
-    if(count>limit)throw Error('更新文件过大');
-    buffers.push(bytes);
-    progress?.(Math.floor(100*count/limit));
-  }
-  return Buffer.concat(buffers);
-}
-
 export function distribution(config,root){
   const cache=join(root,'update.gz'),preference=join(root,'skipped-version');
   let checking,preparing,latest,staged,transfer,lastCheck=0,skipped,ready=false;
@@ -154,7 +131,9 @@ export function distribution(config,root){
   function check(manual,installed){
     if(!manual&&Date.now()-lastCheck<60000&&latest&&newer(latest.version,installed))return latest;
     checking??=download(config.feed,128*1024).then(bytes=>{
-      const release=manifest(JSON.parse(bytes),config.key);
+      let envelope;
+      try{envelope=JSON.parse(bytes)}catch{throw Error('更新清单格式无效')}
+      const release=manifest(envelope,config.key);
       return change(()=>accept(release,installed));
     }).catch(error=>{
       lastCheck=0;

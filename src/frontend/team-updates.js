@@ -3,6 +3,18 @@ import {bindUpdateMotion} from './update-motion.js';
 const $=id=>document.getElementById(id);
 const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 const interval=4*60*60*1000;
+const retryInterval=5*60*1000;
+const offline='网络连接异常，请稍后重试';
+// v0.8.0 passes the transport error through IPC as plain text.
+const legacyNetwork=/^(fetch failed|The operation was aborted due to timeout|terminated|无法下载团队更新，请稍后再试)$/i;
+function checkFailure(error){
+  const message=error.message;
+  if(legacyNetwork.test(message)||error instanceof TypeError&&/fetch|network/i.test(message)||
+    message===offline||message==='更新请求超时')return offline;
+  if(message==='更新服务暂时不可用')return message;
+  if(/签名|清单/.test(message))return '更新信息验证失败';
+  return '暂时无法确认最新版本';
+}
 
 // Optional authoring format: 【新增】标题｜说明. Legacy signed notes
 // remain plain text, with their order preserved within each section.
@@ -150,7 +162,8 @@ export function mountUpdates({api,info,save,project,waiting,notice}){
       show(bar.value===100?'正在验证并安装新版…':(size*bar.position).toFixed(1)+' MB  /  '+size.toFixed(1)+' MB');
     }
   }
-  function render({checkFailed=false}={}){
+  let failure='';
+  function render(){
     logo.classList.toggle('has-update',!!release&&!skipped);
     logo.title=release&&!skipped?'发现新版本 '+release.version:'版本与更新';
     logo.setAttribute('aria-label',logo.title);
@@ -162,7 +175,7 @@ export function mountUpdates({api,info,save,project,waiting,notice}){
     action.removeAttribute('title');
     if(installing&&ready)action.style.setProperty('--progress',1);
     else action.style.removeProperty('--progress');
-    const checkTitle=checking?'正在检查更新…':checkFailed?'暂时无法确认最新版本':'已是最新版本';
+    const checkTitle=checking?'正在检查更新…':failure||'已是最新版本';
     title.textContent=complete?'更新完成':release?(skipped?'已跳过此版本':'Snapin Canvas'):checkTitle;
     const version=$('updateVersion');
     if(release){
@@ -178,7 +191,7 @@ export function mountUpdates({api,info,save,project,waiting,notice}){
     later.textContent=scheduled?'取消等待':'稍后提醒';
     close.disabled=later.disabled=changing||installing&&!scheduled;
     action.disabled=checking||installing||changing;
-    const checkAction=checkFailed?'重新检查':'检查更新';
+    const checkAction=failure?'重新检查':'检查更新';
     label.textContent=complete?'回到画板':scheduled?'等待中…':installing?'正在更新…':skipped?'仍然更新':ready?'立即安装':release?'立即更新':checkAction;
     bar.hidden=true;
     show(complete?'画板已保存，可以继续创作了。':skipped?'已停止提醒和预下载。下个版本仍会提醒。':'');
@@ -220,10 +233,18 @@ export function mountUpdates({api,info,save,project,waiting,notice}){
   async function check(manual=false){
     if(checking||installing||changing||complete)return;
     checking=true;
+    failure='';
     lastCheck=Date.now();
     render();
     try{
-      const result=await call('check',{manual});
+      let result;
+      try{result=await call('check',{manual})}
+      catch(error){
+        // New launchers already retry. Only retry a legacy transport failure once.
+        if(!legacyNetwork.test(error.message))throw error;
+        await pause(500);
+        result=await call('check',{manual});
+      }
       release=result.release;
       // P0 launchers omit these flags. Keep their original manual flow.
       canPrefetch=typeof result.skipped==='boolean';
@@ -237,10 +258,11 @@ export function mountUpdates({api,info,save,project,waiting,notice}){
         lastNotice=release.version;
         notice('发现新版 '+release.version+'，点击左上角 Logo 查看更新');
       }
-    }catch{
+    }catch(error){
       checking=false;
+      failure=checkFailure(error);
       release=null;skipped=ready=false;
-      render({checkFailed:true});
+      render();
     }
   }
   skip.onclick=async()=>{
@@ -393,7 +415,11 @@ export function mountUpdates({api,info,save,project,waiting,notice}){
       }
     }catch{}
   }
-  const refresh=()=>{if(!document.hidden&&Date.now()-lastCheck>=interval)void check()};
+  const retryable=()=>failure===offline||failure==='更新服务暂时不可用';
+  const refresh=()=>{
+    if(!document.hidden&&Date.now()-lastCheck>=(retryable()?retryInterval:interval))void check();
+  };
+  window.addEventListener('online',()=>{if(!document.hidden&&retryable())void check()});
   document.addEventListener('visibilitychange',refresh);
   setInterval(refresh,60*1000);
   if(complete){

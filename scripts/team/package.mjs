@@ -17,6 +17,23 @@ export function signed(bytes,version,notes,key){
   return {release,signature};
 }
 
+async function buildRepair(out,key,version){
+  const label='Snapin-Canvas-Update-Fix-'+version;
+  const dir=join(out,label);
+  await mkdir(dir);
+  const payload={type:'snapin-update-network-v1',
+    distribution:(await load('scripts/team/plugin/scripts/distribution.mjs')).toString(),
+    network:(await load('scripts/team/plugin/scripts/update-network.mjs')).toString()};
+  const signature=sign(null,Buffer.from(JSON.stringify(payload)),key).toString('base64');
+  await writeFile(join(dir,'network.json'),JSON.stringify({payload,signature}));
+  await copyFile(join(root,'scripts/team/repair/repair.mjs'),join(dir,'repair.mjs'));
+  for(const name of ['修复个人版更新.command','修复团队版更新.command']){
+    await copyFile(join(root,'scripts/team/repair/repair.command'),join(dir,name));
+    await chmod(join(dir,name),0o755);
+  }
+  await writeFile(join(dir,'使用说明.txt'),'仅用于已安装 v0.8.0 启动器的用户。请从官方 Release 获取。解压后按使用版本双击对应的修复命令。个人版请选择含「打开画布.command」的目录。不会重启服务或替换工程。任务结束并保存后重启 Mac 生效。');
+  execFileSync('zip',['-Xqr',label+'.zip',label],{cwd:out});
+}
 export async function build({out,version,notes,key,repository=defaults,feed,base}){
   if(!validVersion(version)||!notes?.length||key?.asymmetricKeyType!=='ed25519')
     throw Error('请提供团队版版本、更新说明和 Ed25519 发布密钥');
@@ -65,6 +82,7 @@ export async function build({out,version,notes,key,repository=defaults,feed,base
   await writeFile(join(out,'stable.json'),JSON.stringify(bootstrap));
   await writeFile(join(bundle,'使用说明.txt'),'保留解压后的文件夹，双击「安装团队版.command」。首次安装后请重启 ChatGPT，在 Codex 中发送「打开项目画布」。\n升级旧版时，先等任务结束并保存所有画板。若提示服务仍在运行，请重启 Mac 后再安装。\n以后点击左上角 Logo 查看更新。团队工程和素材仍在 ~/Library/Application Support/Project Canvas Team/。\n');
   execFileSync('zip',['-Xqr',label+'.zip',label],{cwd:out});
+  await buildRepair(out,key,version);
   return {bundle,plugin,bootstrap,bytes};
 }
 
