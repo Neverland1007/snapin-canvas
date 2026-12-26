@@ -141,6 +141,9 @@ try{
   console.log('PASS fresh install, MCP reuse, legacy guard, origin/token checks, blank project and current version');
   release('0.8.1');
   const valid=envelope;
+  // Keep the valid package out of the cache until the corrupt-payload
+  // scenario. This document-only setting is cleared by the reload below.
+  await tab.evaluate(()=>Object.defineProperty(navigator,'connection',{value:{saveData:true},configurable:true}));
   outage=true;
   const startChecks=checks;
   await clickLogo();
@@ -153,6 +156,9 @@ try{
   outage=false;
   await tab.evaluate(()=>window.dispatchEvent(new Event('online')));
   await tab.locator('#updateLater').waitFor();
+  await tab.locator('#projectLogo.has-update').waitFor();
+  await pause(3200);
+  assert.equal(downloads,0,'online recovery must respect data saver');
   await tab.locator('#updateClose').click();
   console.log('PASS offline retry budget, network title and online recovery');
   envelope={...valid,signature:'tampered'};
