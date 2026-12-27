@@ -89,6 +89,12 @@ try{
   });
   const open=async()=>{await toggle.click();await tick(900);};
   const expanded=async expected=>assert.equal(await toggle.getAttribute('aria-expanded'),String(expected));
+  async function checkMenuAnchor(){
+    const button=await toggle.boundingBox(),list=await menu.boundingBox();
+    const rightLimit=p.viewportSize().width-list.width-10;
+    assert(Math.abs(list.x-Math.min(button.x,rightLimit))<1,'align the menu with the button unless it would overflow');
+    assert(Math.abs(list.y-button.y-button.height-8)<1,'keep the original gap below the button');
+  }
   async function checkOutline(frame,page=p){
     const outline=page.locator('.conversation-outline>div');
     const showing=await outline.evaluateAll(els=>els.some(el=>el.checkVisibility({opacityProperty:true,visibilityProperty:true})));
@@ -186,6 +192,7 @@ try{
     return !el.contains(document.elementFromPoint(r.left+40,r.top+30));
   }),'a hidden menu must not intercept canvas clicks');
   await tick(30);await expanded(true);await tick(800);
+  await checkMenuAnchor();
   for(const [id,key] of [['fox','poster'],['sample0','sketch']]){
     const cover=row(id).locator('.project-cover img');
     assert.equal(await cover.evaluate(el=>new URL(el.src).pathname),'/assets/'+key+'.jpg');
@@ -206,6 +213,7 @@ try{
   await p.locator('#assetToggle').click();await tick(1200);
   await toggle.hover();await tick(650);await expanded(true);
   const panel=await p.locator('#assetPanel').boundingBox(),list=await menu.boundingBox();
+  await checkMenuAnchor();
   assert(panel.x+panel.width>0&&list.x>=panel.x+panel.width,'asset sidebar should not cover the conversation list');
   await row('fox').hover();await tick(270);await checkPreview('fox');
   await row('sample2').hover();await tick(270);
@@ -271,8 +279,13 @@ try{
   await toggle.press('Enter');await tick(900);
   await confirm(()=>row('meadow').press('Enter'),'meadowText',.8);
   const lowFocus=await camera();
+  await p.setViewportSize({width:1440,height:900});
+  await open();await checkMenuAnchor();
+  await row('fox').hover();await tick(270);await checkPreview('fox');
+  await p.keyboard.press('Escape');await tick(900);
   await p.setViewportSize({width:420,height:800});await p.emulateMedia({reducedMotion:'reduce'});
   await toggle.click();await row('fox').hover();await tick(90);
+  await checkMenuAnchor();
   await checkPreview('fox');
   const instant=await camera();
   await tick(300);assert.deepEqual(await camera(),instant);

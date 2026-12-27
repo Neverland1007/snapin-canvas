@@ -739,7 +739,7 @@ dialog.thread-dialog {
 /* Bridge the gap to the floating list, including the taller gap on narrow screens. */
 #conversationToggle::after{content:"";position:absolute;inset:100% -7px auto;height:14px;pointer-events:none}
 #conversationToggle[aria-expanded=true]::after{pointer-events:auto}
-#conversationList{position:fixed;top:51px;left:clamp(24px,50vw - 695px,232px);width:300px;overflow:hidden;padding:8px;pointer-events:auto;z-index:8;contain:layout paint style}
+#conversationList{position:absolute;top:calc(100% + 8px);left:-7px;width:300px;overflow:hidden;padding:8px;pointer-events:auto;z-index:8;contain:layout paint style}
 /* Use the hover delay for layout. Keep the menu invisible and out of hit
    testing until the normal opening animation takes over. */
 @media(hover:hover){
@@ -765,6 +765,11 @@ dialog.thread-dialog {
   .conversation-beacon i:is(:nth-child(4),:nth-child(9)){opacity:.8}
 }
 @media(max-width:600px){#conversationList{position:fixed;top:49px;left:auto;right:10px;width:min(300px,calc(100vw - 20px))}}
+/* A wide asset panel can leave less room than the menu needs after the trigger. */
+@supports (left:anchor(--conversation-button left)){
+  #conversationToggle{anchor-name:--conversation-button}
+  #conversationList{position:fixed;top:calc(anchor(--conversation-button bottom) + 8px);left:clamp(10px,anchor(--conversation-button left),100vw - 310px);right:auto}
+}
 .menu-footer{height:44px;justify-content:space-between;margin-top:13px;font-weight:500;position:relative}
 .menu-footer::before{content:'';position:absolute;top:-7px;left:12px;right:12px;height:1px;background:var(--rule)}
 .menu-footer span{font-size:24px}
@@ -2034,7 +2039,6 @@ body{
 @media(min-width:901px){
   body{--asset-offset:0px}.assets-open{--asset-offset:var(--asset-width)}
   header{left:var(--asset-offset)}
-  .assets-open #conversationList{left:calc(var(--asset-offset) + clamp(24px,(100vw - var(--asset-offset))/2 - 695px,232px))}
   #viewport{margin-left:var(--asset-offset);width:calc(100% - var(--asset-offset))}
   .bottom nav,#insertMenu,#botStatus{margin-left:var(--asset-offset)}
   /* Translate the full canvas during travel; commit its usable width at rest. */

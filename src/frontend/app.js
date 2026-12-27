@@ -399,7 +399,7 @@ const imageObserver=typeof IntersectionObserver==='undefined'?null:new Intersect
   for(const {target,isIntersecting} of entries){
     if(!isIntersecting||!target.isConnected){nearbyImages.delete(target);continue;}
     nearbyImages.add(target);
-    if(!conversationPreview?.frame)loadBoardImage(target);
+    if(!conversationPreview?.frame)loadNearbyBoardImage(target);
   }
   warmNearbyPreviews();
 },{root:viewport,rootMargin:'240px'});
@@ -5708,37 +5708,38 @@ function conversationDestination(item,overview){
   const view=viewport.getBoundingClientRect(),menu=$('conversationList').getBoundingClientRect();
   const covered=coveredCanvasWidth(view);
   const cx=(covered+view.width)/2;
-  const left=Math.max(covered+20,menu.right-view.left+16);
-  const below=cx-left<90;
-  const xMin=below?Math.max(covered+16,58):left;
   const margin=Math.max(64,view.height*.067);
-  const yMin=below?menu.bottom-view.top+16:margin;
-  const w=view.width-20-xMin,h=view.height-margin-yMin;
-  if(w<=0||h<=0)return;
-  // Prefer the canvas centre. Shift just enough to clear the list when
-  // exact centring would make the cards too small to recognise.
-  const fitWidth=size=>Math.min(w/size,Math.max(2*(cx-xMin)/size,.72));
-  let count=lines.length,subject=box,z=Math.min(2,fitWidth(box.w),h/box.h);
-  if(!overview&&!complete&&count){
-    const tail=lines.at(-1).bounds;
-    // Normally use the entire frame width, including empty columns. A card
-    // moved far outside the grid must not shrink the preview of that grid.
-    const group=box.w<=width+1?box:{x:tail.x-groupPad.x,w:tail.w+2*groupPad.x};
-    const maxZoom=Math.min(1,fitWidth(group.w));
-    const fitRows=n=>Math.min(maxZoom,h/(lines[n-1].bounds.h+groupPad.bottom));
-    z=fitRows(count);
-    // Prefer four rows unless three would make the content noticeably larger.
-    if(count===4&&fitRows(3)>z*1.15){
-      count=3;
-      z=fitRows(count);
-    }
-    const recent=lines[count-1].bounds;
-    subject={x:group.x,w:group.w,y:recent.y,h:recent.h+groupPad.bottom};
+  const left=Math.max(covered+20,menu.right-view.left+16);
+  const top=menu.bottom-view.top+16;
+  const partial=!overview&&!complete&&lines.length>0;
+  const tail=lines.at(-1)?.bounds;
+  // Keep empty columns in the frame unless a detached card stretched it.
+  const group=partial&&box.w>width+1?{x:tail.x-groupPad.x,w:tail.w+2*groupPad.x}:box;
+  // Keep the preview's usual scale when the menu moves. Its actual edge
+  // constrains placement, not the preferred zoom.
+  const preferred=left>=cx?2:Math.max(.72,(view.width-covered-2*(menu.width+40))/group.w);
+  function fit(xMin,yMin){
+    const w=view.width-20-xMin,h=view.height-margin-yMin;
+    const limit=Math.min(w/group.w,partial?1:2,preferred);
+    const fitRows=n=>Math.min(limit,h/(lines[n-1].bounds.h+groupPad.bottom));
+    let count=lines.length;
+    if(partial&&count===4&&fitRows(3)>fitRows(4)*1.15)count=3;
+    const z=partial?fitRows(count):Math.min(limit,h/box.h);
+    return {xMin,yMin,h,z,count};
   }
-  const x=Math.max(xMin,cx-subject.w*z/2)-subject.x*z;
-  const y=yMin+h/2-(subject.y+subject.h/2)*z;
+  const side=fit(left,margin);
+  const below=fit(Math.max(covered+16,78),top);
+  // Keep the full-height composition when the extra space below the menu
+  // does not significantly improve readability.
+  const {xMin,yMin,h,z,count}=below.z>side.z*1.15?below:side;
+  if(z<=0)return;
+  const recent=partial?lines[count-1].bounds:null;
+  const centerY=recent?recent.y+(recent.h+groupPad.bottom)/2:box.y+box.h/2;
+  const x=Math.max(xMin,cx-group.w*z/2)-group.x*z;
+  const y=yMin+h/2-centerY*z;
   const cards=overview?[]:lines.slice(0,count).flatMap(line=>line.images);
-  return {box,cards,z,x:viewport.scrollLeft+x,y:viewport.scrollTop+y};
+  const visible={left:-x/z,top:-y/z,right:(view.width-x)/z,bottom:(view.height-y)/z};
+  return {box,cards,visible,z,x:viewport.scrollLeft+x,y:viewport.scrollTop+y};
 }
 // Keep the glow in screen space. Painting a shadow on a very long group
 // invalidates the canvas tiles each time the hovered conversation changes.
@@ -5755,6 +5756,16 @@ function paintConversationOutline({view:{x,y,z},to:{box}}){
     width:box.w*z+'px',height:box.h*z+'px',borderRadius:20*z+'px'
   });
 }
+// The observer has a 240px prefetch margin for panning. During a temporary
+// preview, avoid decoding neighbours outside the viewport on every switch.
+function loadNearbyBoardImage(image){
+  if(conversationPreview&&!conversationPreview.overview&&image.dataset.boardSrc){
+    const id=image.closest('.card')?.dataset.node,p=position(id);
+    const {left,top,right,bottom}=conversationPreview.to.visible;
+    if(p&&(p.x+WIDTH<left||p.x>right||p.y>bottom||p.y+cardHeight(id)<top))return;
+  }
+  loadBoardImage(image);
+}
 let conversationImageTimer=0;
 function settleConversationView(){
   // Let IntersectionObserver replace the in-flight set before upgrading any
@@ -5762,7 +5773,7 @@ function settleConversationView(){
   clearTimeout(conversationImageTimer);
   conversationImageTimer=setTimeout(()=>{
     conversationImageTimer=0;
-    if(!conversationPreview?.frame)for(const image of nearbyImages)loadBoardImage(image);
+    if(!conversationPreview?.frame)for(const image of nearbyImages)loadNearbyBoardImage(image);
   },50);
   settlePan();
 }
