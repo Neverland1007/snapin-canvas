@@ -237,6 +237,9 @@ header {height:var(--board-header-height);padding:0 38px 0 24px;display:flex;ali
 #edges svg{position:absolute;left:0;top:0}
 .group-frame{container-type:inline-size;position:absolute;border:1px solid var(--rule);border-radius:20px;background:var(--frame);z-index:var(--group-layer,0)}
 .group-frame:focus-within{border-color:#555}
+.conversation-outline{position:absolute;inset:0;overflow:hidden;contain:strict;pointer-events:none;will-change:transform}
+.conversation-outline>div{position:absolute;left:0;top:0;box-shadow:0 0 0 1.5px #8aaaff,0 0 18px #4980ff30}
+.group-frame.conversation-preview .group-bar{color:#b5caff}
 .placement-glass{
   position:absolute;overflow:hidden;pointer-events:none;border-radius:20px;isolation:isolate;
   --spectrum:conic-gradient(from 210deg,#ffc281,#e279af,#b6a9ff,#83e0e4,#f0b177,#b187ff,#ffc281);
@@ -733,9 +736,24 @@ dialog.thread-dialog {
 #conversationToggle img{width:14px;height:14px;flex:none}
 #conversationToggle{display:inline-flex;align-items:center;gap:5px;pointer-events:auto;color:var(--bright);border-radius:7px;padding:4px 7px;margin-left:-7px;margin-right:-7px}
 #conversationToggle:hover:not(:disabled),#conversationToggle[aria-expanded=true]{background:#252525}
-#conversationList{position:absolute;top:calc(100% + 8px);left:-7px;width:300px;overflow:hidden;padding:8px;pointer-events:auto;z-index:8}
+/* Bridge the gap to the floating list, including the taller gap on narrow screens. */
+#conversationToggle::after{content:"";position:absolute;inset:100% -7px auto;height:14px;pointer-events:none}
+#conversationToggle[aria-expanded=true]::after{pointer-events:auto}
+#conversationList{position:fixed;top:51px;left:clamp(24px,50vw - 695px,232px);width:300px;overflow:hidden;padding:8px;pointer-events:auto;z-index:8;contain:layout paint style}
+/* Use the hover delay for layout. Keep the menu invisible and out of hit
+   testing until the normal opening animation takes over. */
+@media(hover:hover){
+  #conversationToggle:hover + #conversationList[hidden]{display:block!important;visibility:hidden;pointer-events:none}
+}
 #conversationRows{max-height:calc(min(50dvh,390px) - 18px);overflow:hidden auto;overscroll-behavior:contain;color-scheme:dark;--scroll-track:transparent;--scroll-thumb:#656565}
-.conversation-entry{height:45px;padding-right:14px;font-weight:400;line-height:20px}
+.conversation-entry{height:45px;padding-right:14px;font-weight:400;line-height:20px;position:relative}
+.conversation-entry [data-conversation-overview]{position:absolute;right:6px;top:6px;width:32px;height:33px;display:grid;place-items:center;border-radius:7px;opacity:0;color:#ccc;pointer-events:none}
+.conversation-entry [data-conversation-overview] svg{pointer-events:none}
+.conversation-entry [data-conversation-overview]:hover{background:#444;color:#fff}
+@media(hover:hover){
+  .conversation-entry:hover [data-conversation-overview]{opacity:1;pointer-events:auto}
+  .conversation-entry:hover .conversation-light{visibility:hidden}
+}
 .conversation-light{display:grid;width:21px;place-items:center;flex:none}
 .conversation-idle{width:6px;height:6px;background:#707070;border-radius:50%;justify-self:end}
 .conversation-beacon{--beacon-cycle:2050ms;display:grid;grid-template-columns:repeat(5,2.3px);grid-auto-rows:2.3px;gap:1.7px;justify-self:end}
@@ -1176,7 +1194,7 @@ dialog#promptLibraryDialog {
   .prompt-category-item:has(.prompt-category-grip) .prompt-category-row{padding-right:48px}
   .prompt-category-item .prompt-category-grip{opacity:1;pointer-events:auto}
 }
-.prompt-category-item:has(#promptCategoryForm:not([hidden]))>button{display:none}
+.prompt-category-item:has(#promptCategoryForm:not([hidden]))>:is(.prompt-category-row,.prompt-category-grip,.project-entry-more){display:none}
 #promptCategoryOptions{inset:auto;box-shadow:0 8px 24px #0007}
 #promptCategoryOptions #promptCategoryDelete{color:#ff8b8f}
 .prompt-manager-entry{display:flex;flex:none;flex-direction:column;justify-content:center;gap:4px;min-height:60px;padding:6px 10px;font-size:14px}
@@ -1615,7 +1633,7 @@ dialog.compare-dialog {width:96vw;height:91dvh}
 .rich-message:has(table):hover{background:#2b2b2b}
 .rich-message:has(table)>.node-excerpt.reply-prose{display:block;max-height:none}
 .rich-message .node-excerpt:has(>table)>p:first-child{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
-.rich-message .node-excerpt:has(>table)>:not(:first-child,table:first-of-type),.rich-message table tr:nth-child(n+4){display:none}
+.rich-message .node-excerpt.table-excerpt>:not(:first-child,table:first-of-type),.rich-message table tr:nth-child(n+4){display:none}
 .rich-message .node-excerpt table:first-of-type{display:table;table-layout:fixed;width:100%;margin-block:8px 0;font-size:12px}
 .rich-message .node-excerpt tr>:nth-child(n+3){display:none}
 .rich-message .node-excerpt table:has(tr>:nth-child(3))::after{content:"按空格查看更多列";display:table-caption;caption-side:bottom;color:#aaa;padding-top:5px;font-size:11px}
@@ -2016,6 +2034,7 @@ body{
 @media(min-width:901px){
   body{--asset-offset:0px}.assets-open{--asset-offset:var(--asset-width)}
   header{left:var(--asset-offset)}
+  .assets-open #conversationList{left:calc(var(--asset-offset) + clamp(24px,(100vw - var(--asset-offset))/2 - 695px,232px))}
   #viewport{margin-left:var(--asset-offset);width:calc(100% - var(--asset-offset))}
   .bottom nav,#insertMenu,#botStatus{margin-left:var(--asset-offset)}
   /* Translate the full canvas during travel; commit its usable width at rest. */

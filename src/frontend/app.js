@@ -352,18 +352,21 @@ const firstVisit=!state.camera;
 state.camera ||= {x:60,y:75,z:1};
 let gesture=null, pendingMenu=null, hand=false, space=false, previewEnd=null;
 const camera=state.camera;
+// Only the rendered view moves on hover. Autosave and project copies continue
+// to use the committed camera, even during an unrelated history refresh.
+let conversationPreview=null,conversationHoverTimer=0,conversationArrival=null;
 const imageLens=mountImageLens(viewport,()=>hand||space||pendingMenu||textTool||panActive()||overviewZoomTimer);
 // Keep the 15px prompt readable at 12px and use the available width on small canvases.
 let minComposerScale=.8;
 const composerScale=()=>clamp(camera.z,minComposerScale,1);
-let syncedZoom=null;
+let syncedZoom=null,paintedZoom=null;
 const nearbyImages=new Set();
-function loadBoardImage(image,original=false){
+function loadBoardImage(image,original=false,z=conversationPreview?.view.z??camera.z){
   const {boardSrc,boardPreview}=image.dataset;
   if(!boardSrc||image.getAttribute('src')===boardSrc)return;
   // Use the actual fitted edge for tall cards without promoting every thumbnail.
-  const full=original||!boardPreview||camera.z>=Number(image.dataset.previewZoom||1.75)||
-    Number(image.dataset.displayEdge||PHOTO_HEIGHT)*camera.z*devicePixelRatio>Number(image.dataset.previewEdge);
+  const full=original||!boardPreview||z>=Number(image.dataset.previewZoom||1.75)||
+    Number(image.dataset.displayEdge||PHOTO_HEIGHT)*z*devicePixelRatio>Number(image.dataset.previewEdge);
   const src=full?boardSrc:boardPreview;
   if(image.getAttribute('src')===src)return;
   image.onerror=full?null:()=>loadBoardImage(image,true);
@@ -396,7 +399,7 @@ const imageObserver=typeof IntersectionObserver==='undefined'?null:new Intersect
   for(const {target,isIntersecting} of entries){
     if(!isIntersecting||!target.isConnected){nearbyImages.delete(target);continue;}
     nearbyImages.add(target);
-    loadBoardImage(target);
+    if(!conversationPreview?.frame)loadBoardImage(target);
   }
   warmNearbyPreviews();
 },{root:viewport,rootMargin:'240px'});
@@ -406,7 +409,7 @@ let laneLayers=new Map();
 const nodeElement=id=>elements.get(id);
 const clamp=(v,min,max)=>Math.max(min,Math.min(v,max));
 const worldAt=(x,y)=>({x:(x-camera.x)/camera.z,y:(y-camera.y)/camera.z});
-const screenAt=p=>({x:p.x*camera.z+camera.x,y:p.y*camera.z+camera.y});
+const screenAt=(p,view=camera)=>({x:p.x*view.z+view.x,y:p.y*view.z+view.y});
 const pointerAt=e=>{const r=viewport.getBoundingClientRect();return {x:e.clientX-r.left,y:e.clientY-r.top};};
 const position=(id)=>state.positions[id];
 const groupPad={x:36,top:98,uploadTop:64,bottom:47};
@@ -698,6 +701,7 @@ function positionFrames(movedLanes){
   for(const l of state.lanes){
     const el=frames.get(l.id);if(!el)continue;
     if(movedLanes&&!movedLanes.has(l.id))continue;
+    const item=conversationIndex.get(l.id);if(item)item.bounds=null;
     el.classList.toggle('compact-upload-top',compactUploadTops.has(l.id));
     const nodes=laneContents(l);
     el.hidden=!nodes.length&&layoutNodes(l).length>0;
@@ -1200,6 +1204,7 @@ const observeSizes=new ResizeObserver(entries=>{
     resizeFrame=0;
     const changed=new Set(resizedNodes);resizedNodes.clear();
     arrangeGroups(changed);
+    if(conversationPreview)previewConversation(conversationPreview.laneId,conversationPreview.overview);
   });
 });
 function ensurePositions(){
@@ -1217,7 +1222,7 @@ function ensurePositions(){
 let cameraFrame=0,paintedCameraTransform='';
 let overviewZoomTimer=0,panIdleTimer=0;
 function panActive(){
-  return gesture?.kind==='pan'||panIdleTimer!==0;
+  return gesture?.kind==='pan'||panIdleTimer!==0||Boolean(conversationPreview?.frame);
 }
 // A short gap between strokes is still part of the same pan. Keep result
 // reads and edits live, then paint all ready lanes once before camera save.
@@ -1245,29 +1250,34 @@ function prepareOverviewZoom(){
 function scheduleCameraPaint(){
   if(!cameraFrame)cameraFrame=requestAnimationFrame(syncCamera);
 }
-function syncCamera(){
-  if(overviewZoomTimer&&camera.z>1)finishOverviewZoom();
-  cancelAnimationFrame(cameraFrame);cameraFrame=0;
-  const transform='translate('+camera.x+'px,'+camera.y+'px) scale('+camera.z+')';
+function paintCamera(view){
+  const transform='translate('+view.x+'px,'+view.y+'px) scale('+view.z+')';
   if(paintedCameraTransform!==transform){
-    imageLens.reset();
+    if(conversationArrival){conversationArrival.cancel();conversationArrival=null;}
+    if(!conversationPreview)imageLens.reset();
     world.style.transform=paintedCameraTransform=transform;cutDraftWire.hidden=true;
   }
-  const scale=String(composerScale());
-  if(composerFrame.style.getPropertyValue('--composer-scale')!==scale)composerFrame.style.setProperty('--composer-scale',scale);
-  if(syncedZoom!==camera.z){
-    let spacing=gridStep*camera.z;
+  if(paintedZoom!==view.z){
+    paintedZoom=view.z;
+    let spacing=gridStep*view.z;
     while(spacing<16)spacing*=2;
     while(spacing>48)spacing/=2;
     viewport.style.backgroundSize=spacing+'px '+spacing+'px';
-    const zoomLabel=Math.round(camera.z*100)+'%';
+    const zoomLabel=Math.max(1,Math.round(view.z*100))+'%';
     // Keep the label node so descendant selectors remain valid.
     const label=$('zoom').firstChild;
     if(label.data!==zoomLabel)label.data=zoomLabel;
   }
-  viewport.style.backgroundPosition=camera.x+'px '+camera.y+'px';
+  viewport.style.backgroundPosition=view.x+'px '+view.y+'px';
+}
+function syncCamera(){
+  if(overviewZoomTimer&&camera.z>1)finishOverviewZoom();
+  cancelAnimationFrame(cameraFrame);cameraFrame=0;
+  paintCamera(conversationPreview?.view||camera);
+  const scale=String(composerScale());
+  if(composerFrame.style.getPropertyValue('--composer-scale')!==scale)composerFrame.style.setProperty('--composer-scale',scale);
   positionPopups();
-  if(syncedZoom!==camera.z)for(const image of nearbyImages)loadBoardImage(image);
+  if(syncedZoom!==camera.z&&!conversationImageTimer)for(const image of nearbyImages)loadBoardImage(image);
   if(syncedZoom!==camera.z&&state.draft){
     if(state.draft.textSource)drawDraftEdges();
     paintPromptMentions();
@@ -1297,11 +1307,15 @@ function zoomTo(z,point={x:viewport.clientWidth/2,y:viewport.clientHeight/2},con
   syncCamera();
   if(continuous)scheduleCameraSave();else save();
 }
-function locate(id,zoom=camera.z,center=visibleCanvasCenter(),persist=true){
+function cameraForNode(id,zoom,center){
   const p=position(id),el=nodeElement(id);if(!p||!el)return;
-  camera.z=zoom;
-  camera.x=viewport.scrollLeft+center.x-(p.x+WIDTH/2)*zoom;
-  camera.y=viewport.scrollTop+center.y-(p.y+el.offsetHeight/2)*zoom;
+  return {z:zoom,x:viewport.scrollLeft+center.x-(p.x+WIDTH/2)*zoom,
+    y:viewport.scrollTop+center.y-(p.y+el.offsetHeight/2)*zoom};
+}
+function locate(id,zoom=camera.z,center=visibleCanvasCenter(),persist=true){
+  const destination=cameraForNode(id,zoom,center);
+  if(!destination)return;
+  Object.assign(camera,destination);
   syncCamera();if(persist)save();
 }
 function focusGroup(l){
@@ -1514,25 +1528,68 @@ const beaconDots=Array.from({length:25},(_,index)=>{
   const phase=-((1.065-turns)%1);
   return '<i style="--beacon-phase:'+phase.toFixed(4)+'"></i>';
 }).join('');
-let conversationListHtml='';
-const visibleConversationLanes=()=>conversationLanes().filter(l=>visibleNodes(l).length);
-function renderConversationList(lanes=visibleConversationLanes()){
-  const list=$('conversationRows'),titles=displayedTitles(state.lanes);
+const conversationIndex=new Map();
+function conversationPicture(node){
+  return node.assets.some(asset=>asset.url)&&!node.pending&&!node.imageFailed&&
+    !['failed','interrupted','unlinked'].includes(node.status);
+}
+function conversationOutput(node){
+  return conversationPicture(node)&&!node.sourceId&&
+    (node.kind==='generatedImage'||!node.kind&&/^(Codex|ChatGPT) · 生成图/.test(node.title));
+}
+// Index the same filtered rows the renderer uses. Neither opening the list
+// nor moving between entries should walk the entire board.
+function prepareConversations(visible){
+  conversationIndex.clear();
+  const lanes=conversationLanes().filter(l=>visible.get(l).length);
   lanes.reverse().sort((a,b)=>(b.lastRunAt||0)-(a.lastRunAt||0));
-  const html=lanes.map(l=>{
-    const cover=visibleNodes(l).findLast(n=>n.assets.length)?.assets[0];
-    const running=conversationRunning(l);
-    return '<button type="button" class="library-entry conversation-entry" data-conversation="'+escape(l.id)+'">'+
-      '<span class="project-cover" aria-hidden="true">'+(cover?'<img loading="lazy" decoding="async" src="'+escape(cover.previewUrl||cover.url)+'" alt="">':escape(l.title.slice(0,1)))+'</span>'+
-      '<span class="entry-name" title="'+escape(l.title)+'">'+escape(titles.get(l))+'</span>'+
-      '<span class="conversation-light" title="'+(running?'运行中':'闲置')+'"><span class="'+(running?'conversation-beacon':'conversation-idle')+'" aria-hidden="true">'+(running?beaconDots:'')+'</span>'+
-      '<span class="sr">'+(running?'运行中':'闲置')+'</span></span></button>';
-  }).join('')||'<p class="menu-caption">画布暂无对话</p>';
-  if(conversationListHtml===html)return;
+  for(const lane of lanes){
+    const rows=visible.get(lane);
+    // The cover helps identify the conversation, even when its latest turns are text.
+    const picture=rows.findLast(conversationOutput)||rows.findLast(conversationPicture);
+    conversationIndex.set(lane.id,{lane,rows,picture});
+  }
+  return lanes;
+}
+function renderConversationList(){
+  const list=$('conversationRows');
+  const prior=new Map([...list.children].map(row=>[row.dataset.conversation,row]));
+  let cursor=list.firstElementChild;
+  let index=0;
   const focused=list.contains(document.activeElement)?document.activeElement.dataset.conversation:null;
-  const scroll=list.scrollTop;
-  list.innerHTML=conversationListHtml=html;list.scrollTop=scroll;
-  if(focused)[...list.querySelectorAll('[data-conversation]')].find(b=>b.dataset.conversation===focused)?.focus({preventScroll:true});
+  for(const {lane, picture} of conversationIndex.values()){
+    const cover=picture&&(picture.assets[picture.activeAsset]||picture.assets[0]);
+    const info=cover&&!cover.previewUrl&&boardImageSizes.get(cover.url);
+    const src=cover&&(cover.previewUrl||(info?.preview?cover.url+'?board-preview='+info.version:cover.url));
+    const title=frames.get(lane.id).getAttribute('aria-label');
+    const running=conversationRunning(lane);
+    const warm=index++<8&&(info?.preview||cover?.previewUrl);
+    const html='<span class="project-cover" aria-hidden="true">'+(cover?'<img loading="'+(warm?'eager':'lazy')+'" fetchpriority="low" decoding="async" src="'+escape(src)+'" alt="">':escape(lane.title.slice(0,1)))+'</span>'+
+      '<span class="entry-name" title="'+escape(lane.title)+'">'+escape(title)+'</span>'+
+      '<span class="conversation-light" title="'+(running?'运行中':'闲置')+'"><span class="'+(running?'conversation-beacon':'conversation-idle')+'" aria-hidden="true">'+(running?beaconDots:'')+'</span></span>'+
+      '<span data-conversation-overview title="查看全貌" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6 2H2v4m8-4h4v4M2 10v4h4m8-4v4h-4"/></svg></span>'+
+      '<span class="sr">'+(running?'运行中':'闲置')+'</span>';
+    let row=prior.get(lane.id);
+    if(!row){
+      row=document.createElement('button');row.type='button';
+      row.className='library-entry conversation-entry';row.dataset.conversation=lane.id;
+    }
+    prior.delete(lane.id);
+    if(boardMarkup.get(row)!==html){
+      row.innerHTML=html;boardMarkup.set(row,html);
+      const image=row.querySelector('img');
+      if(image)image.onerror=()=>{
+        if(info?.preview&&image.getAttribute('src')===src)image.src=cover.url;
+        else image.replaceWith(lane.title.slice(0,1));
+      };
+    }
+    if(row===cursor)cursor=cursor.nextElementSibling;
+    else list.insertBefore(row,cursor);
+  }
+  for(const row of prior.values())row.remove();
+  if(!conversationIndex.size)list.innerHTML='<p class="menu-caption">画布暂无对话</p>';
+  if(focused&&document.activeElement.dataset.conversation!==focused)
+    [...list.children].find(b=>b.dataset.conversation===focused)?.focus({preventScroll:true});
 }
 function locateConversation(l,zoom=camera.z){
   const visible=visibleNodes(l);
@@ -1551,6 +1608,9 @@ function locateConversation(l,zoom=camera.z){
   const element=nodeElement(id);
   if(!element)return;
   locate(id,zoom);
+  flashConversationNode(element);
+}
+function flashConversationNode(element){
   if(!reducedWireMotion.matches)element.animate([{outline:'2px solid #8aaaff',outlineOffset:'4px'},{outline:'2px solid transparent',outlineOffset:'4px'}],{duration:650});
 }
 function revealImportedGroup(l){
@@ -2041,6 +2101,9 @@ function reconcileCards(rows){
     let card=old;
     if(!old||boardMarkup.get(old)!==html){
       const next=parseBoardItem(html);
+      // Mark the actual table parent once. A :has(>table) rule targeting
+      // arbitrary children restyles the whole board on menu state changes.
+      if(html.includes('<table'))next.querySelector('.rich-message .node-excerpt>table')?.parentElement.classList.add('table-excerpt');
       const player=old?.querySelector('video,audio'),incoming=next.querySelector('video,audio');
       const progress=old?.querySelector('.turn-progress')&&next.querySelector('.turn-progress');
       const editing=old?.querySelector('[data-clarification-text]:focus')&&next.querySelector('[data-clarification-text]:not(:disabled)')&&
@@ -2151,7 +2214,8 @@ function renderBoard(incremental=false){
   reconcileInlineImages();
   reconcileFoldedRows();
   ensurePositions();
-  const {changed,structureChanged}=reconcileCards(state.lanes.flatMap(l=>visibleNodes(l).map(n=>[l,n])));
+  const visible=new Map(state.lanes.map(l=>[l,visibleNodes(l)]));
+  const {changed,structureChanged}=reconcileCards(state.lanes.flatMap(l=>visible.get(l).map(n=>[l,n])));
   if(changed.size||structureChanged)imageLens.refresh();
   for(const [id,springs] of cardMagnets)if(changed.has(id))paintCardMagnet(id,springs);
   reconcileFrames();
@@ -2168,12 +2232,12 @@ function renderBoard(incremental=false){
   }
   updateLaneLayers();
 
-  const conversations=visibleConversationLanes();
+  const conversations=prepareConversations(visible);
   const count=conversations.length+' 条对话';
   if($('laneCount').textContent!==count)$('laneCount').textContent=count;
   renderBotStatus();
   watchImageEvents();
-  if(conversationMotion.isOpen)renderConversationList(conversations);
+  renderConversationList();
   if (!$('assetPanel').inert&&$('assetPanel').dataset.mode!=='pinterest') refreshCurrentAssets();
   syncCamera();
   const geometry=JSON.stringify([collections,state.removedNodes,[...equivalentImages],state.lanes.map(l=>
@@ -2184,6 +2248,7 @@ function renderBoard(incremental=false){
   }
   if(!incremental||structureChanged||geometry!==boardGeometry)arrangeGroups();
   else if(changed.size)arrangeGroups(changed);
+  if(conversationPreview)previewConversation(conversationPreview.laneId,conversationPreview.overview);
   boardGeometry=geometry;
   for(const id of pendingResultWaves)animateResult(id);
   pendingResultWaves.clear();
@@ -2481,7 +2546,7 @@ cutDraftWire.onclick=()=>{
 function positionPopups(){
   for(const [el,p] of [[menu,pendingMenu?.point],[composerFrame,!imageComposer&&state.draft],[$('sendingNode'),state.draft],[textEditor,textDraft?.point]]){
     if(!p||el.hidden)continue;
-    const s=screenAt(p);el.style.left=s.x+'px';el.style.top=s.y+'px';
+    const s=screenAt(p,conversationPreview?.view);el.style.left=s.x+'px';el.style.top=s.y+'px';
   }
   composerTools.position();positionPicker();skillPicker.position();positionReferencePreview();promptLibrary.position();
 }
@@ -4976,7 +5041,7 @@ function paintHistory(){
   cancelAnimationFrame(historyFrame);historyFrame=0;
   clearTimeout(historyRetry);historyRetry=0;
   if(!readyLanes.size)return;
-  if(gesture||pendingMenu||panIdleTimer)return; // Resumed on release, menu close or pan idle.
+  if(gesture||pendingMenu||panActive())return; // Resumed on release, menu close or pan idle.
   if(busy||overviewZoomTimer){historyRetry=setTimeout(paintHistory,80);return;}
   const lanes=state.lanes.filter(l=>readyLanes.has(l));
   readyLanes.clear();
@@ -5443,7 +5508,7 @@ function aimCardMagnet(event,point){
 }
 reducedWireMotion.addEventListener('change',resetCardMagnets);
 function attachMenuMotion({menu,trigger,rowSelector,anchor=trigger,chevron,surface=menu,modal=false,radius='16px',opensUp,onFinish,scrollPane,stretchSurface=false,
-  rowViewport,rowTiming=menuRowMotion,hideAtOrigin,clipContents,animateModalClose=false}){
+  rowViewport,rowTiming=menuRowMotion,speed=1,hideAtOrigin,clipContents,animateModalClose=false}){
   const width=axis(0,320,26),height=axis(0,...menuHeightSpring),arrow=axis(0,380,24);
   const reduced=matchMedia('(prefers-reduced-motion: reduce)');
   const springs=chevron?[width,height,arrow]:[width,height];
@@ -5513,7 +5578,7 @@ function attachMenuMotion({menu,trigger,rowSelector,anchor=trigger,chevron,surfa
     }
   }
   function tick(now){
-    const dt=last?Math.min((now-last)/1000,1/30):1/60;last=now;
+    const dt=(last?Math.min((now-last)/1000,1/30):1/60)*speed;last=now;
     for(const s of springs)advance(s,dt);
     // Release the modal when the clip closes, before the spring rebounds.
     if(animateModalClose&&!open&&height.value<=0){finish();return;}
@@ -5597,33 +5662,259 @@ const assetMenuMotions=new Map([
   [$('assetCategoryButton'),toolbarMenuMotion($('assetCategoryButton'),{radius:'13px',chevron:$('assetCategoryButton').querySelector('img')})],
   [$('assetLayoutButton'),toolbarMenuMotion($('assetLayoutButton'),{radius:'13px'})]
 ]);
+const conversationToggle=$('conversationToggle'),conversationArea=$('stats');
 const conversationMotion=attachMenuMotion({
-  menu:$('conversationList'),trigger:$('conversationToggle'),rowSelector:'.conversation-entry,.menu-caption',
-  rowViewport:$('conversationRows'),rowTiming:{delay:30,stagger:20}
+  menu:$('conversationList'),trigger:conversationToggle,rowSelector:'.conversation-entry,.menu-caption',
+  rowViewport:$('conversationRows'),rowTiming:{delay:0,stagger:7},speed:1.7
 });
+function conversationBounds(item){
+  if(item.bounds)return item.bounds;
+  const {lane,rows}=item,frame=frames.get(lane.id);
+  if(!frame)return;
+  const box=frame.hidden?groupBounds(lane,rows):
+    {x:frame.offsetLeft,y:frame.offsetTop,w:frame.offsetWidth,h:frame.offsetHeight};
+  // Walk backwards by physical row. A reply alone on the last row can have
+  // its question on the far side of the preceding one.
+  const width=Math.max(laneWidth(laneColumns(lane)),lane.frameWidth||0);
+  const pinned=lane.grid&&lane.pinned?.length?new Set(lane.pinned):null;
+  const lines=[];
+  let line,recent,complete=true;
+  for(let i=rows.length-1;i>=0;i--){
+    const node=rows[i],p=position(node.id);
+    if(!p||!nodeElement(node.id))continue;
+    // Ignore detached cards without losing the neighbouring rows. Clicking
+    // the entry still follows the very last card, wherever it was moved.
+    if(!frame.hidden&&(pinned?.has(node.id)||collectionForNode.has(node.id))){
+      complete=false;continue;
+    }
+    const start=!line||Math.abs(line.y-p.y)>1;
+    if(start&&lines.length===4){complete=false;break;}
+    const card={...p,w:WIDTH,h:cardHeight(node.id)};
+    const next=recent?enclosingBox([recent,card]):card;
+    if(recent&&(next.w>width||next.h>recent.h+card.h+MAX_PHOTO_HEIGHT)){complete=false;break;}
+    if(start){
+      line={y:p.y,images:[]};
+      lines.push(line);
+    }
+    if(node.assets.length)line.images.push(node);
+    recent=line.bounds=next;
+  }
+  return item.bounds={box,lines,complete,width};
+}
+function conversationDestination(item,overview){
+  const bounds=conversationBounds(item);
+  if(!bounds)return;
+  const {box,lines,complete,width}=bounds;
+  const view=viewport.getBoundingClientRect(),menu=$('conversationList').getBoundingClientRect();
+  const covered=coveredCanvasWidth(view);
+  const cx=(covered+view.width)/2;
+  const left=Math.max(covered+20,menu.right-view.left+16);
+  const below=cx-left<90;
+  const xMin=below?Math.max(covered+16,58):left;
+  const margin=Math.max(64,view.height*.067);
+  const yMin=below?menu.bottom-view.top+16:margin;
+  const w=view.width-20-xMin,h=view.height-margin-yMin;
+  if(w<=0||h<=0)return;
+  // Prefer the canvas centre. Shift just enough to clear the list when
+  // exact centring would make the cards too small to recognise.
+  const fitWidth=size=>Math.min(w/size,Math.max(2*(cx-xMin)/size,.72));
+  let count=lines.length,subject=box,z=Math.min(2,fitWidth(box.w),h/box.h);
+  if(!overview&&!complete&&count){
+    const tail=lines.at(-1).bounds;
+    // Normally use the entire frame width, including empty columns. A card
+    // moved far outside the grid must not shrink the preview of that grid.
+    const group=box.w<=width+1?box:{x:tail.x-groupPad.x,w:tail.w+2*groupPad.x};
+    const maxZoom=Math.min(1,fitWidth(group.w));
+    const fitRows=n=>Math.min(maxZoom,h/(lines[n-1].bounds.h+groupPad.bottom));
+    z=fitRows(count);
+    // Prefer four rows unless three would make the content noticeably larger.
+    if(count===4&&fitRows(3)>z*1.15){
+      count=3;
+      z=fitRows(count);
+    }
+    const recent=lines[count-1].bounds;
+    subject={x:group.x,w:group.w,y:recent.y,h:recent.h+groupPad.bottom};
+  }
+  const x=Math.max(xMin,cx-subject.w*z/2)-subject.x*z;
+  const y=yMin+h/2-(subject.y+subject.h/2)*z;
+  const cards=overview?[]:lines.slice(0,count).flatMap(line=>line.images);
+  return {box,cards,z,x:viewport.scrollLeft+x,y:viewport.scrollTop+y};
+}
+// Keep the glow in screen space. Painting a shadow on a very long group
+// invalidates the canvas tiles each time the hovered conversation changes.
+const conversationOutline=document.createElement('div');
+conversationOutline.className='conversation-outline';
+conversationOutline.setAttribute('aria-hidden','true');
+const conversationRing=document.createElement('div');
+conversationRing.style.visibility='hidden';
+conversationOutline.append(conversationRing);
+world.after(conversationOutline);
+function paintConversationOutline({view:{x,y,z},to:{box}}){
+  Object.assign(conversationRing.style,{
+    transform:'translate('+(x+box.x*z)+'px,'+(y+box.y*z)+'px)',
+    width:box.w*z+'px',height:box.h*z+'px',borderRadius:20*z+'px'
+  });
+}
+let conversationImageTimer=0;
+function settleConversationView(){
+  // Let IntersectionObserver replace the in-flight set before upgrading any
+  // previews. A click can take us from hundreds of thumbnails to a few cards.
+  clearTimeout(conversationImageTimer);
+  conversationImageTimer=setTimeout(()=>{
+    conversationImageTimer=0;
+    if(!conversationPreview?.frame)for(const image of nearbyImages)loadBoardImage(image);
+  },50);
+  settlePan();
+}
+function clearConversationPreview(){
+  clearTimeout(conversationHoverTimer);
+  if(!conversationPreview)return;
+  cancelAnimationFrame(conversationPreview.frame);
+  frames.get(conversationPreview.laneId)?.classList.remove('conversation-preview');
+  conversationRing.style.visibility='hidden';
+  conversationOutline.style.backgroundColor=conversationRing.style.opacity='';
+  conversationPreview=null;
+  settleConversationView();
+  syncCamera();
+}
+function previewConversation(laneId,overview=false){
+  const item=conversationIndex.get(laneId);
+  const to=item&&conversationDestination(item,overview);
+  if(!to)return clearConversationPreview();
+  const previous=conversationPreview;
+  const frame=frames.get(laneId);
+  frame.classList.add('conversation-preview');
+  if(previous?.laneId===laneId&&previous.overview===overview&&previous.to.x===to.x&&
+    previous.to.y===to.y&&previous.to.z===to.z&&['x','y','w','h'].every(k=>previous.to.box[k]===to.box[k]))return;
+  const from=previous?.view||camera;
+  if(previous){
+    cancelAnimationFrame(previous.frame);
+    if(previous.laneId!==laneId)frames.get(previous.laneId)?.classList.remove('conversation-preview');
+  }
+  // Fetch only the cards of interest, before the camera reaches them.
+  for(const {id} of to.cards){
+    const image=nodeElement(id)?.querySelector('img[data-board-src]');
+    if(image)loadBoardImage(image,false,to.z);
+  }
+  const preview=conversationPreview={laneId,overview,to,view:{...from},frame:0};
+  conversationRing.style.visibility='visible';
+  const ratio=from.z/to.z,cx=viewport.clientWidth/2,cy=viewport.clientHeight/2;
+  const distance=Math.hypot(from.x+(cx-to.x)*ratio-cx,from.y+(cy-to.y)*ratio-cy);
+  const far=ratio>2.2||ratio<1/2.2||distance>Math.max(cx,cy)*1.7;
+  const start=performance.now(),duration=far?150:170;
+  function move(now){
+    const t=reducedWireMotion.matches?1:clamp((now-start)/duration,0,1);
+    // Never fly through unrelated, image-heavy lanes on a distant jump.
+    const progress=far?Number(t>=.3):t*t*(3-2*t);
+    const shade=far&&t<1 ? .84*Math.sin(Math.PI/2*Math.min(t/.3,(1-t)/.7)) : 0;
+    conversationOutline.style.backgroundColor=shade?'rgba(13,13,13,'+shade+')':'';
+    conversationRing.style.opacity=shade?String(1-shade):'';
+    if(t<1){
+      preview.view.x=from.x+(to.x-from.x)*progress;
+      preview.view.y=from.y+(to.y-from.y)*progress;
+      preview.view.z=from.z+(to.z-from.z)*progress;
+      preview.frame=requestAnimationFrame(move);
+    }else{
+      preview.view=to;
+      preview.frame=0;
+      settleConversationView();
+    }
+    paintCamera(preview.view);
+    paintConversationOutline(preview);
+    if(state.draft||pendingMenu||textDraft)positionPopups();
+  }
+  imageLens.reset();
+  move(start);
+}
+const conversationRows=$('conversationRows');
+function queueConversationPreview(){
+  clearTimeout(conversationHoverTimer);
+  if(!conversationMotion.isOpen)return;
+  conversationHoverTimer=setTimeout(()=>{
+    const row=conversationRows.querySelector('[data-conversation]:hover');
+    if(row&&conversationMotion.isOpen)previewConversation(row.dataset.conversation,Boolean(row.querySelector('[data-conversation-overview]:hover')));
+  },70);
+}
+conversationRows.addEventListener('pointerover',e=>{
+  if(e.pointerType!=='mouse'||e.buttons)return;
+  const row=e.target.closest('[data-conversation]');
+  if(!row)return;
+  const detail='[data-conversation-overview]';
+  if(!row.contains(e.relatedTarget)||e.target.closest(detail)!==e.relatedTarget?.closest?.(detail))queueConversationPreview();
+});
+conversationRows.addEventListener('pointerleave',()=>clearTimeout(conversationHoverTimer));
+conversationRows.addEventListener('scroll',queueConversationPreview);
 const addDialogMotion=attachMenuMotion({
   menu:$('modal'),trigger:$('add'),rowSelector:'.thread-entry,.thread-sources,.thread-search-row,.share-import:not([hidden])',modal:true
 });
 $('modal').addEventListener('close',()=>{if(!$('modal').open)addDialogMotion.set(false);});
+let conversationMenuTimer=0,openedByHover=false;
+function cancelConversationMenuTimer(){
+  clearTimeout(conversationMenuTimer);
+  conversationMenuTimer=0;
+}
 function closeCanvasMenus(){
+  cancelConversationMenuTimer();
+  openedByHover=false;
   closeProjectOptions();
   projectMotion.set(false);
   if(insertMotion.isOpen)setInsertMenu(false);
+  clearConversationPreview();
   conversationMotion.set(false);
 }
-$('conversationToggle').onclick=()=>{
-  const open=!conversationMotion.isOpen;
+function openConversationMenu(hover){
   closeCanvasMenus();
-  if(!open)return;
-  renderConversationList();
+  openedByHover=hover;
   conversationMotion.set(true);
+}
+// Treat the trigger and the floating list as one hover area. Click, keyboard
+// and touch opens keep their existing explicit dismissal behavior.
+conversationArea.addEventListener('pointerenter',cancelConversationMenuTimer);
+conversationToggle.addEventListener('pointerenter',e=>{
+  if(e.pointerType!=='mouse'||e.buttons||gesture||conversationMotion.isOpen)return;
+  conversationMenuTimer=setTimeout(()=>{
+    if(conversationToggle.matches(':hover')&&!gesture)openConversationMenu(true);
+  },60);
+});
+conversationToggle.addEventListener('pointerdown',cancelConversationMenuTimer);
+conversationArea.addEventListener('pointerleave',e=>{
+  if(e.pointerType!=='mouse')return;
+  cancelConversationMenuTimer();
+  if(openedByHover)conversationMenuTimer=setTimeout(closeCanvasMenus,240);
+});
+conversationArea.addEventListener('focusin',e=>{
+  if(e.target.matches('.conversation-entry:focus-visible')){
+    cancelConversationMenuTimer();
+    openedByHover=false;
+  }
+});
+conversationToggle.onclick=()=>{
+  if(conversationMotion.isOpen)closeCanvasMenus();
+  else openConversationMenu(false);
 };
 $('conversationList').onclick=e=>{
-  const lane=visibleConversationLanes().find(l=>l.id===e.target.closest('[data-conversation]')?.dataset.conversation);
+  const id=e.target.closest('[data-conversation]')?.dataset.conversation;
+  const lane=conversationIndex.get(id)?.lane;
   if(!lane)return;
+  if(e.target.closest('[data-conversation-overview]')||e.shiftKey){
+    clearTimeout(conversationHoverTimer);
+    previewConversation(id,true);return;
+  }
+  const last=visibleNodes(lane).at(-1)?.id;
+  const center=visibleCanvasCenter(),to=cameraForNode(last,Math.max(.8,camera.z),center);
+  if(!to)return;
+  Object.assign(camera,to);
+  const hadPreview=Boolean(conversationPreview);
   closeCanvasMenus();
   viewport.focus({preventScroll:true});
-  locateConversation(lane);
+  if(!hadPreview)syncCamera();
+  save();
+  if(!reducedWireMotion.matches){
+    const start='translate('+center.x*.035+'px,'+center.y*.035+'px) scale(.965) '+world.style.transform;
+    conversationArrival=world.animate([{opacity:.2,transform:start},{opacity:1,transform:world.style.transform}],
+      {duration:170,easing:'cubic-bezier(.2,.7,.3,1)'});
+  }
+  flashConversationNode(nodeElement(last));
 };
 async function navigateProject(id,{savedCopy=false}={}){
   await api('project-activate',{id});
@@ -5810,12 +6101,18 @@ $('blank').onclick=()=>{const show=!insertMotion.isOpen;closeCanvasMenus();setIn
 document.addEventListener('pointerdown',e=>{
   if(!nameEdit.hidden&&e.target!==nameEdit)nameEdit.blur();
   if(!e.target.closest('#projectOptions,.project-entry-more'))closeProjectOptions();
+  if(conversationPreview&&viewport.contains(e.target)){
+    // The card under the pointer will move away when the menu closes.
+    // Consume the dismissing click instead of selecting or dragging it.
+    e.preventDefault();e.stopPropagation();
+    viewport.setPointerCapture(e.pointerId);
+  }
   if(!e.target.closest('#projects,#projectMenu,#blank,#insertMenu,#conversationToggle,#conversationList'))closeCanvasMenus();
 },true);
 document.addEventListener('keydown',e=>{
   if(e.key==='Escape'&&projectOption){closeProjectOptions(true);e.stopImmediatePropagation();return;}
-  if(e.key==='Escape'&&(projectMotion.isOpen||insertMotion.isOpen||conversationMotion.isOpen)){
-    const opener=conversationMotion.isOpen?$('conversationToggle'):projectMotion.isOpen?$('projects'):$('blank');
+  if(e.key==='Escape'&&(projectMotion.isOpen||insertMotion.isOpen||conversationMotion.isOpen||conversationMenuTimer)){
+    const opener=conversationMotion.isOpen||conversationMenuTimer?conversationToggle:projectMotion.isOpen?$('projects'):$('blank');
     closeCanvasMenus();opener.focus();e.stopImmediatePropagation();
   }
 },true);
@@ -6860,10 +7157,12 @@ viewport.addEventListener('drop',e=>{
   const p=pointerAt(e);void placeCanvasFiles(files,worldAt(p.x,p.y));
 });
 
+function coveredCanvasWidth(view){
+  return assetPanel.inert?0:clamp(assetPanel.getBoundingClientRect().right-view.left,0,view.width);
+}
 function visibleCanvasCenter(){
   const view=viewport.getBoundingClientRect();
-  const covered=assetPanel.inert?0:clamp(assetPanel.getBoundingClientRect().right-view.left,0,view.width);
-  return {x:(covered+view.width)/2,y:view.height/2};
+  return {x:(coveredCanvasWidth(view)+view.width)/2,y:view.height/2};
 }
 function centerPoint(){return worldAt(viewport.clientWidth*.48,viewport.clientHeight*.4);}
 function openCanvasText(point,id=null){
@@ -6999,6 +7298,7 @@ document.addEventListener('gesturestart',e=>{
   e.preventDefault();
   trackpadPinch=null;
   if(touches.size||!viewport.contains(e.target)||e.target.closest('.popup'))return;
+  if(conversationMotion.isOpen)closeCanvasMenus();
   resetCardMagnets();
   const point=Number.isFinite(e.clientX)&&Number.isFinite(e.clientY)?pointerAt(e):canvasPointer;
   trackpadPinch={zoom:camera.z,point};
@@ -7014,6 +7314,7 @@ document.addEventListener('gestureend',e=>{
 
 viewport.addEventListener('wheel',e=>{
   if(e.target.closest('.popup'))return;
+  if(conversationMotion.isOpen)closeCanvasMenus();
   resetCardMagnets();
   e.preventDefault();
   // Trackpads can emit large integer deltas too. Only an explicit zoom gesture changes scale.
@@ -7418,7 +7719,10 @@ document.addEventListener('keydown',e=>{
   if(e.key.toLowerCase()==='v')chooseCanvasTool(false);
   if(e.key.toLowerCase()==='h')chooseCanvasTool(true);
   if(e.key.toLowerCase()==='t'&&!e.repeat)chooseTextTool();
-  if(e.key.toLowerCase()==='f')fit();
+  if(e.key.toLowerCase()==='f'){
+    if(conversationMotion.isOpen)closeCanvasMenus();
+    fit();
+  }
   if(e.key==='Enter'&&e.target.matches('.card')){
     const id=e.target.dataset.node;
     if(findNode(id)?.node.kind==='canvasText')editCanvasText(id);else openFromPort(id);
@@ -7426,8 +7730,16 @@ document.addEventListener('keydown',e=>{
   if(e.key==='Enter'&&e.target===viewport&&viewport.classList.contains('text-tool'))placeCanvasText(centerPoint());
 });
 document.addEventListener('keyup',e=>{if(e.code==='Space'&&space){e.preventDefault();space=false;setHand(hand);}},true);
-window.addEventListener('blur',()=>{resetCardMagnets();space=false;setHand(hand);trackpadPinch=null;touches.clear();clearGesture();});
-window.addEventListener('resize',()=>{sizePrompt();syncCamera();drawEdges();if(state.draft)revealPopup(composer,state.draft);if(textDraft)revealPopup(textEditor,textDraft.point);});
+window.addEventListener('blur',()=>{
+  if(conversationMotion.isOpen||conversationMenuTimer)closeCanvasMenus();
+  resetCardMagnets();space=false;setHand(hand);trackpadPinch=null;touches.clear();clearGesture();
+});
+window.addEventListener('resize',()=>{
+  sizePrompt();syncCamera();drawEdges();
+  if(conversationPreview){previewConversation(conversationPreview.laneId,conversationPreview.overview);return;}
+  if(state.draft)revealPopup(composer,state.draft);
+  if(textDraft)revealPopup(textEditor,textDraft.point);
+});
 function gptChatLink(lane,menuLink=false){
   if(/^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(lane.shareId))return '<a class="subtle" target="_blank" rel="noopener noreferrer" href="https://chatgpt.com/share/'+lane.shareId+'">打开分享页 ↗</a>';
   if(!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(lane.gptId))return '';
