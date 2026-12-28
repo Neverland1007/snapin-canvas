@@ -136,14 +136,14 @@ try{
   assert((await side.boundingBox()).y+((await side.boundingBox()).height/2)>center.y+center.height/2+32);
   // A white stripe behind the viewport mask makes its actual rendered
   // intensity measurable regardless of the colours in the test photos.
-  async function checkFade(full){
+  async function checkFade(full,fade=.23){
     const stripe=await page.addStyleTag({content:
       '.image-gallery .viewer-depth{background:black}'+
       '.gallery-track::after{content:"";position:absolute;inset:50% 0 auto;height:4px;background:white;z-index:500}'});
     const {width,height}=page.viewportSize();
     const png=await page.screenshot({clip:{x:0,y:Math.floor(height/2)+1,width,height:1}});
     await stripe.evaluate(el=>el.remove());
-    const samples=await page.evaluate(async src=>{
+    const samples=await page.evaluate(async ({src,fade})=>{
       const img=new Image();
       img.src=src;await img.decode();
       const canvas=document.createElement('canvas');
@@ -151,11 +151,11 @@ try{
       const ctx=canvas.getContext('2d');
       ctx.drawImage(img,0,0);
       const row=ctx.getImageData(0,0,img.width,1).data;
-      return [0,.05,.1,.25].map(x=>{
+      return [0,.22*fade,.44*fade,.25].map(x=>{
         const i=Math.round(x*img.width);
         return [row[i*4],row[(img.width-1-i)*4]];
       });
-    },'data:image/png;base64,'+png.toString('base64'));
+    },{src:'data:image/png;base64,'+png.toString('base64'),fade});
     for(const [left,right] of samples)assert(Math.abs(left-right)<5,'Symmetric edge mask '+JSON.stringify(samples));
     if(full)assert(samples.every(([v])=>v>250),'Original image should not dim at either edge');
     else{
@@ -163,7 +163,7 @@ try{
       assert(edge<20&&outer>edge&&outer<55&&middle>65&&middle<185&&inner>250,JSON.stringify(samples));
     }
   }
-  for(const [width,height] of [[1068,488],[768,488],[893,924],[893,892],[390,740],[1360,850]]){
+  for(const [width,height] of [[1068,488],[768,488],[893,924],[893,892],[390,740],[2560,1440],[1360,850]]){
     await page.setViewportSize({width,height});
     await page.waitForTimeout(130);
     const hero=await current.boundingBox(),right=await side.boundingBox();
@@ -176,6 +176,24 @@ try{
       await checkFade(false);
     }
     await shot('layout-'+width+'x'+height);
+    if(width===2560){
+      const track=gallery.locator('.gallery-track');
+      const mask=()=>track.evaluate(el=>el.style.maskSize);
+      const restingMask=await mask();
+      assert.equal(parseFloat(restingMask),100);
+      await keys('Space');await waitFor(0,'full');
+      await page.waitForTimeout(650);
+      const expandedMask=await mask();
+      assert(parseFloat(expandedMask)>100);
+      await checkFade(true);
+      await keys('ArrowRight');await waitFor(1,'full');
+      assert.equal(await mask(),expandedMask);
+      await keys('ArrowLeft');await waitFor(0,'full');
+      await keys('Escape');await waitFor(0);
+      await page.waitForFunction(size=>document.querySelector('.gallery-track').style.maskSize===size,restingMask);
+      await checkFade(false,.12);
+      await page.waitForTimeout(400);
+    }
   }
   await side.click();
   await waitFor(1,'full');

@@ -46,7 +46,9 @@ function geometry(width,height,count){
   const offset=clamp((width*(.5-fade)-.66*w)/spacing,0,(count-1)*.46);
   const room=(height-h)/2;
   const lift=clamp((height<=530?98:114)-room,0,Math.max(0,room-12));
-  return {width,height,w,h,spacing,radius,fade,lift,offset};
+  const maxW=width-2*clamp(width*.05,16,76);
+  const maxH=Math.max(64,height-(height<=530?130:190));
+  return {width,height,w,h,spacing,radius,fade,lift,offset,maxW,maxH};
 }
 
 // The lead cover comes forward as the outer covers recede from the lens.
@@ -89,17 +91,15 @@ export function browseImages(items,returnFocus,api){
   const track=dialog.querySelector('.gallery-track');
   const close=dialog.querySelector('.preview-close'),counter=dialog.querySelector('output');
   const [prev,next]=dialog.querySelectorAll('nav button');
-  document.body.append(dialog);
-  dialog.showModal();
   const motion=matchMedia('(prefers-reduced-motion: reduce)');
   const cards=new Map(),controller=new AbortController();
   const {signal}=controller;
-  function measure(){
-    const layout=geometry(track.clientWidth,track.clientHeight,count);
+  function measure(width,height){
+    const layout=geometry(width,height,count);
     track.style.setProperty('--edge-mask',edgeMask(layout.fade));
     return layout;
   }
-  let view=measure();
+  let view=measure(window.innerWidth,window.innerHeight);
   let frameId=0,last=0,intro=motion.matches?1:0,position=0,target=0,velocity=0,phase=0;
   let active=0,expanded=false,open=0,drag=null,snapTimer=0,wheelStart=0,closing=false;
   let switchingFull=false,positionTime=navigationTime;
@@ -235,9 +235,20 @@ export function browseImages(items,returnFocus,api){
     void load(card,false);
     return card;
   }
-  function paint(card,scroll,enter){
-    const {width,height,w,h,radius,spacing}=view;
-    const {el,slot,art,aspect}=card;
+  function sizeCard(card,focus){
+    const {el,aspect}=card;
+    if(card.layout===view&&card.sizedFocus===focus&&card.sizedAspect===aspect)return;
+    card.layout=view;card.sizedFocus=focus;card.sizedAspect=aspect;
+    const {w,h,maxW,maxH}=view;
+    const fullW=Math.min(maxW,maxH*aspect),fullH=fullW/aspect;
+    const width=mix(w,fullW,focus),height=mix(h,fullH,focus);
+    el.style.width=width+'px';
+    el.style.height=height+'px';
+    el.style.setProperty('--corner',mix(w*.08,Math.min(16,fullW*.04,fullH*.04),focus)+'px');
+  }
+  function paint(card,scroll,enter,centerShift){
+    const {height,h,radius,spacing}=view;
+    const {el,slot,art}=card;
     const current=slot===active;
     // Promote immediately on an explicit open. During rapid navigation
     // wait for the new focus to settle before decoding another original.
@@ -253,17 +264,13 @@ export function browseImages(items,returnFocus,api){
       el.dataset.state='preview';
     }
     const focus=smooth(card.focus);
-    const margin=clamp(width*.05,16,76);
-    const availableHeight=Math.max(64,height-(height<=530?130:190));
-    const fullW=Math.min(width-2*margin,availableHeight*aspect);
-    const fullH=fullW/aspect;
+    sizeCard(card,focus);
     const x=(slot-scroll)*spacing;
     const angle=Math.asin(clamp(x/radius,-.97,.97));
     const y=radius*(1-Math.cos(angle));
     const away=finite?Math.min(1,Math.abs(slot-position))*(1-open):0;
     const dim=open*(1-focus);
-    const centerWidth=Math.min(width-2*margin,(cards.get(active)?.aspect||.78)*availableHeight);
-    const shift=Math.sign(slot-active)*dim*Math.max(0,(centerWidth-w)/2);
+    const shift=Math.sign(slot-active)*dim*centerShift;
     const dx=mix(x+shift,.36*x,focus);
     const dy=mix(y-view.lift,-24,focus)+h*.045*away;
     // The speed-driven depth wave travels across the arc and settles flat.
@@ -284,13 +291,20 @@ export function browseImages(items,returnFocus,api){
       alpha*=pose.opacity;
     }
     el.style.transform=transform;
-    el.style.width=mix(w,fullW,focus)+'px';
-    el.style.height=mix(h,fullH,focus)+'px';
-    el.style.opacity=String(alpha);
-    el.style.zIndex=String(Math.round(100+focus*100-Math.abs(slot-position)*5));
-    el.style.setProperty('--corner',mix(w*.08,Math.min(16,fullW*.04,fullH*.04),focus)+'px');
-    el.toggleAttribute('data-current',current);
-    if(el.getAttribute('aria-hidden')!==String(!current))el.setAttribute('aria-hidden',String(!current));
+    if(card.alpha!==alpha){
+      card.alpha=alpha;
+      el.style.opacity=String(alpha);
+    }
+    const layer=Math.round(100+focus*100-Math.abs(slot-position)*5);
+    if(card.layer!==layer){
+      card.layer=layer;
+      el.style.zIndex=String(layer);
+    }
+    if(card.current!==current){
+      card.current=current;
+      el.toggleAttribute('data-current',current);
+      el.setAttribute('aria-hidden',String(!current));
+    }
   }
   function frame(now){
     frameId=0;
@@ -309,7 +323,14 @@ export function browseImages(items,returnFocus,api){
     open=follow(open,expanded?1:0,.12);
     // Move the fades offscreen with the zoom, avoiding a flash of the
     // side cards when the user opens a photo near either edge.
-    track.style.maskSize=100/(1-2*view.fade*smooth(open))+'% 100%';
+    // At 95% both visible edge stops already round to fully opaque
+    // (edgeFade(.95) > 254.5 / 255). Use the final mask for the easing tail.
+    const fadeProgress=smooth(open);
+    const maskOpen=fadeProgress>=.95?1:fadeProgress;
+    if(view.maskOpen!==maskOpen){
+      track.style.maskSize=100/(1-2*view.fade*maskOpen)+'% 100%';
+      view.maskOpen=maskOpen;
+    }
     const interacting=expanded||drag?.moved||target!==0;
     intro=reduce?1:Math.min(1,intro+dt/(interacting ? .22 : .92));
     // Keep short rows balanced. Leave some travel for the selected card,
@@ -317,7 +338,7 @@ export function browseImages(items,returnFocus,api){
     let scroll=position;
     if(finite){
       const mid=(count-1)/2;
-      scroll+=view.offset*(1-position/mid)*(1-smooth(open));
+      scroll+=view.offset*(1-position/mid)*(1-fadeProgress);
     }
     const radius=finite?count-1:Math.min(12,Math.ceil(view.width/(2*view.spacing)+.8));
     const center=Math.round(position);
@@ -331,12 +352,14 @@ export function browseImages(items,returnFocus,api){
         reusable.push(card);
       }
     }
+    const centerWidth=Math.min(view.maxW,(cards.get(active)?.aspect||.78)*view.maxH);
+    const centerShift=Math.max(0,(centerWidth-view.w)/2);
     for(let slot=limit(center-radius);slot<=limit(center+radius);slot++){
       const card=cards.get(slot)||makeCard(slot,reusable.pop());
       const goal=expanded&&slot===active?1:0;
       card.focus=follow(card.focus,goal,.145);
       if(card.focus!==goal)moving=true;
-      paint(card,scroll,intro);
+      paint(card,scroll,intro,centerShift);
     }
     for(const card of reusable)card.el.remove();
     if(moving)wake();else last=0;
@@ -417,11 +440,12 @@ export function browseImages(items,returnFocus,api){
   track.onclick=e=>{
     if(e.detail===0&&e.target.closest('.gallery-item'))select(active,!expanded);
   };
-  const resize=new ResizeObserver(()=>{
-    view=measure();
+  const resize=new ResizeObserver(([entry])=>{
+    const {width,height}=entry.contentRect;
+    if(!width||!height||(width===view.width&&height===view.height))return;
+    view=measure(width,height);
     wake();
   });
-  resize.observe(track);
   document.addEventListener('visibilitychange',()=>{last=0;wake();},{signal});
   motion.addEventListener('change',wake,{signal});
   dialog.onclose=()=>{
@@ -432,6 +456,13 @@ export function browseImages(items,returnFocus,api){
     dialog.remove();
     if(returnFocus.isConnected)returnFocus.focus({preventScroll:true});
   };
+  // Build the initial viewport off-document. Start the lead decode first,
+  // before showModal() forces layout and establishes keyboard focus.
   announce();
+  makeCard(0);
+  frame(0);
+  document.body.append(dialog);
+  dialog.showModal();
+  resize.observe(track);
   wake();
 }

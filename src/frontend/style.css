@@ -1522,13 +1522,13 @@ dialog.image-gallery{
 }
 @keyframes gallery-in{from{opacity:0}}
 .gallery-track{
-  position:absolute;inset:0;isolation:isolate;overflow:clip;cursor:grab;outline:none;touch-action:none;
+  position:absolute;inset:0;isolation:isolate;contain:strict;overflow:clip;cursor:grab;outline:none;touch-action:none;
   -webkit-mask-image:var(--edge-mask);mask-image:var(--edge-mask);
   mask-position:center;mask-repeat:no-repeat;
 }
 .image-gallery[data-view="full"] .gallery-track{cursor:zoom-out}
 .image-gallery .gallery-item,.image-gallery .gallery-item:hover:not(:disabled){
-  position:absolute;top:50%;left:50%;display:block;padding:0;background:none;will-change:transform;
+  position:absolute;top:50%;left:50%;display:block;padding:0;background:none;will-change:transform;contain:layout style;
   outline:none;touch-action:none;-webkit-tap-highlight-color:transparent;
 }
 .image-gallery .gallery-item{cursor:pointer}
