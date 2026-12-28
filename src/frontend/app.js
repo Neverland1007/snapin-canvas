@@ -3304,9 +3304,16 @@ function selectedImages(ids){
     }else image=node.assets[node.activeAsset||0]||node.assets[0];
     if(!image?.url)continue;
     const {x=0,y=0}=position(id)||{};
-    images.push({x,y,url:image.url,name:image.name||node.title});
+    const info=boardImageSizes.get(image.url);
+    // A zoomed board can already be displaying the original. Reuse that
+    // resource instead of asking the server to create a preview on entry.
+    const displayed=info?.preview&&nodeElement(id)?.querySelector('img[data-board-src]');
+    const loaded=displayed?.complete&&displayed.naturalWidth&&displayed.naturalWidth*displayed.naturalHeight<=4000000&&
+      displayed.getAttribute('src')===image.url;
+    const preview=image.previewUrl||(info?.preview&&!loaded?image.url+'?board-preview='+info.version:image.poster);
+    images.push({x,y,url:image.url,name:image.name||node.title,preview});
   }
-  return images.sort((a,b)=>a.y-b.y||a.x-b.x).map(({url,name})=>({url,name}));
+  return images.sort((a,b)=>a.y-b.y||a.x-b.x);
 }
 async function clipboardPNG(url){
   if(artifactFilename(url)&&/\.(heic|heif|tiff?)$/.test(url))return api('clipboard-attachment',{url});
@@ -3352,7 +3359,7 @@ async function exportImages(action,images){
   if(folder)notice('正在收集 '+images.length+' 张图片…');
   else if(images[0].url.startsWith('https://'))notice('正在下载原图…');
   try{
-    const result=await api('image-export',{action,images,projectName:projectMeta.name});
+    const result=await api('image-export',{action,images:images.map(({url,name})=>({url,name})),projectName:projectMeta.name});
     const missing=images.length-result.saved;
     const summary='已导出 '+result.saved+' 张图片'+(missing?'，'+missing+' 张原图不可用':'');
     if(!result.opened){
@@ -3384,6 +3391,7 @@ viewport.addEventListener('contextmenu',e=>{
   const pin=members.length===1?normalizePin(findNode(members[0])?.node.pin):null;
   if(members.length===1&&(images.length===1||(pin?.type==='image'&&pin.url)))actions.push(['crop','编辑图片']);
   if(pin?.type==='video'||(refs.length===1&&resolveReference(refs[0]).file?.ext==='mp4'))actions.push(['trim','截取视频']);
+  if(originals.length>=2)actions.push(['browse','浏览']);
   if(images.length>=2)actions.push(['compare','比对图片']);
   if(originals.length){
     if(members.length===1)actions.push(['copyImage','复制图片'],['revealImage','在 Finder 中显示']);
@@ -3430,6 +3438,15 @@ function renameCollection(group){
 }
 menu.onclick=async e=>{const btn=e.target.closest('[data-action]'),m=pendingMenu;if(!btn||!m)return;
   const action=btn.dataset.action;
+  if(action==='browse'){
+    closeMenu();
+    const board=nodeElement(m.members[0])||viewport;
+    try{
+      const {browseImages}=await import('./image-gallery.js');
+      if(!document.querySelector('dialog[open]'))browseImages(m.originals,board,api);
+    }catch{notice('无法打开图片浏览，请重试');}
+    return;
+  }
   if(action==='copyImage'||action==='revealImage'||action==='imageFolder'){
     closeMenu();
     if(action==='copyImage')return copyImage(m.originals[0].url);
