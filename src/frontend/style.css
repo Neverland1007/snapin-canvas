@@ -1263,8 +1263,10 @@ body{
 #promptAssetMenu {position:fixed;z-index:13;padding:6px;border-radius:12px;box-shadow:0 8px 24px #0006}
 #promptAssetMenu button {display:block;padding:8px 12px;border-radius:8px;color:#ffb2ac;white-space:nowrap}
 #promptAssetMenu button:is(:hover,:focus-visible) {background:#373033}
-#actionMenu {padding:8px;background:var(--chrome);border-color:var(--rule);color:var(--bright)}
+#actionMenu {padding:8px;background:var(--chrome);border-color:var(--rule);color:var(--bright);max-height:calc(100dvh - 24px);overflow-y:auto;overscroll-behavior:contain}
 #actionMenu button {padding:9px 12px;border-radius:10px;font-weight:500}
+#actionMenu :is([data-action="revealImage"],[data-action="imageFolder"]):has(+button){position:relative;margin-bottom:9px}
+#actionMenu :is([data-action="revealImage"],[data-action="imageFolder"]):has(+button)::after{content:"";position:absolute;left:0;right:0;bottom:-5px;height:1px;background:var(--rule)}
 #actionMenu button:focus-visible {background:#303030}
 #actionMenu>small,#actionMenu button small {color:var(--caption)}
 #actionMenu .node-border-picker{margin:4px 0 0;padding:8px 1px 3px;border-top:1px solid var(--rule)}

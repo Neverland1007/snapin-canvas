@@ -19,6 +19,7 @@ import {importShare} from '../integrations/share-import.mjs';
 import {projectLimit,projectStorage} from './project-storage.mjs';
 import {historyReader,referenceCache} from './history-cache.mjs';
 import {boardImages} from './board-images.mjs';
+import {clipboardAttachment,imageExporter} from './image-export.mjs';
 import {collectProjectAssets} from '../components/project-assets.mjs';
 import {coachService} from '../coach/service.mjs';
 import {boardStorage} from '../coach/profile.mjs';
@@ -129,6 +130,19 @@ async function pinterestEditSource(value,kind,limit){
     throw invalid();
   }
   return {body:response.body,type};
+}
+async function pinterestImage(url){
+  const limit=40*1024*1024;
+  const {body,type}=await pinterestEditSource(url,'image',limit);
+  let length=0;
+  const chunks=[];
+  for await(const chunk of body){
+    length+=chunk.length;
+    if(length>limit)throw Error('图片超过 40 MB');
+    chunks.push(chunk);
+  }
+  if(!length)throw Error('Pinterest 图片暂不可读取。');
+  return {bytes:Buffer.concat(chunks,length),type};
 }
 async function trimVideo({url,start,end,pinterest=false}){
   const match=typeof url==='string'&&url.match(/^\/artifacts\/([a-f0-9]{64}\.mp4)$/);
@@ -417,6 +431,7 @@ async function legacyAssetTimes(board){
 }
 const cachedReference=referenceCache(storeImage,uploadPath);
 const cardImages=boardImages({uploadPath,fileFor});
+const exportImages=imageExporter({base,uploads,uploadPath,fileFor,pinterestImage});
 const histories=historyReader(rpc);
 async function localInputImage(input,inputs){
   if(input.type==='localImage'){
@@ -1320,6 +1335,16 @@ const server=http.createServer(async(req,res)=>{
         return json(await updates.handle(action,await readBody(req,4096),res));
       }
       release=updates?.track(res);
+      if(url.pathname==='/api/image-export'||url.pathname==='/api/clipboard-attachment'){
+        if(req.headers.origin!==origin)return json({error:'仅限画板内操作'},403);
+        if(url.pathname==='/api/clipboard-attachment'){
+          const {url:source}=await readBody(req,4096);
+          const bytes=await clipboardAttachment(uploads,source);
+          res.writeHead(200,{'Content-Type':'image/png','Cache-Control':'no-store'});
+          return res.end(bytes);
+        }
+        return json(await exportImages(await readBody(req,projectLimit)));
+      }
       if(url.pathname==='/api/sunburst-key'){
         const input=await readBody(req,4096).catch(()=>null);
         if(!input)return json({error:'设置请求格式无效。'},400);
@@ -1400,17 +1425,9 @@ const server=http.createServer(async(req,res)=>{
       }
       if(url.pathname==='/api/pinterest-playback')return json(await pinterestPlayback(b.source));
       if(url.pathname==='/api/pinterest-edit-image'){
-        const limit=40*1024*1024;
-        const {body,type}=await pinterestEditSource(b.url,'image',limit);
-        let length=0;
-        const chunks=[];
-        for await(const chunk of body){
-          length+=chunk.length;
-          if(length>limit)throw Error('图片超过 40 MB');
-          chunks.push(chunk);
-        }
+        const {bytes,type}=await pinterestImage(b.url);
         res.writeHead(200,{'Content-Type':type,'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'});
-        res.end(Buffer.concat(chunks,length));return;
+        res.end(bytes);return;
       }
       if(url.pathname==='/api/pinterest-browse'){
         const result=await browsePinterest(b);

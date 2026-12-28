@@ -265,7 +265,7 @@ async function api(endpoint,body,renew=true,signal){
   const payload=endpoint==='project-write'&&typeof body==='string'?body:JSON.stringify(body);
   const r=await fetch('/api/'+endpoint,{method:'POST',headers:{'Content-Type':'application/json','X-Board-Token':session},body:payload,signal});
   if(r.status===403&&renew){session='';return api(endpoint,body,false,signal);}
-  if(r.ok&&['gpt-image','pinterest-edit-image'].includes(endpoint))return r.blob();
+  if(r.ok&&['gpt-image','pinterest-edit-image','clipboard-attachment'].includes(endpoint))return r.blob();
   if(r.ok&&endpoint==='pinterest-browse'&&r.headers.has('X-Canvas-Frame')){
     return {...JSON.parse(decodeURIComponent(r.headers.get('X-Canvas-Frame'))),blob:await r.blob()};
   }
@@ -3288,6 +3288,81 @@ function promptForNode(id){
   if(!node.kind&&!node.file&&node.turnId&&node.status!=='unlinked'&&node.prompt!=='生成任务')return node.prompt?.trim()||'';
   return '';
 }
+// Use the image displayed by each selected node, never a card thumbnail,
+// a video's poster, or the inline illustrations of a text reply.
+function selectedImages(ids){
+  const images=[];
+  for(const id of ids){
+    const node=findNode(id)?.node;
+    if(!node)continue;
+    let image;
+    if(node.pin){
+      const pin=normalizePin(node.pin);
+      if(pin?.type==='image'&&pin.url)image=pin;
+    }else if(node.file){
+      if(artifactFilename(node.file.url)&&filePreviewKind(node.file.ext)==='image')image=node.file;
+    }else image=node.assets[node.activeAsset||0]||node.assets[0];
+    if(!image?.url)continue;
+    const {x=0,y=0}=position(id)||{};
+    images.push({x,y,url:image.url,name:image.name||node.title});
+  }
+  return images.sort((a,b)=>a.y-b.y||a.x-b.x).map(({url,name})=>({url,name}));
+}
+async function clipboardPNG(url){
+  if(artifactFilename(url)&&/\.(heic|heif|tiff?)$/.test(url))return api('clipboard-attachment',{url});
+  let blob;
+  if(url.startsWith('https://'))blob=await api('pinterest-edit-image',{url});
+  else{
+    if(!/^(?:\/(?:uploads|media|artifacts)\/|assets\/[a-z]+\.jpg$|data:image\/jpeg;base64,)/.test(url))throw Error();
+    const response=await fetch(artifactFilename(url)&&url.endsWith('.svg')?url+'?preview=1':url);
+    if(!response.ok)throw Error();
+    blob=await response.blob();
+  }
+  if(blob.type==='image/png')return blob;
+  const image=new Image(),canvas=document.createElement('canvas');
+  image.src=URL.createObjectURL(blob);
+  try{
+    await image.decode();
+    canvas.width=image.naturalWidth;canvas.height=image.naturalHeight;
+    canvas.getContext('2d').drawImage(image,0,0);
+    const png=await new Promise(resolve=>canvas.toBlob(resolve,'image/png'));
+    if(!png)throw Error();
+    return png;
+  }finally{
+    URL.revokeObjectURL(image.src);
+    canvas.width=canvas.height=0;
+  }
+}
+async function copyImage(url){
+  if(!window.ClipboardItem||!navigator.clipboard?.write)return notice('当前浏览器不支持复制图片');
+  try{
+    // Safari requires write() in the original click, before awaiting the image.
+    const png=clipboardPNG(url);
+    await Promise.all([png,navigator.clipboard.write([new ClipboardItem({'image/png':png})])]);
+    notice('已复制图片');
+  }catch(error){
+    notice(error.name==='NotAllowedError'?'请允许当前页面使用剪贴板后重试':'无法复制图片，请检查原图或在 Finder 中显示');
+  }
+}
+let exportingImages=false;
+async function exportImages(action,images){
+  if(exportingImages)return notice('正在处理图片，请稍候');
+  exportingImages=true;
+  const folder=action==='folder';
+  if(folder)notice('正在收集 '+images.length+' 张图片…');
+  else if(images[0].url.startsWith('https://'))notice('正在下载原图…');
+  try{
+    const result=await api('image-export',{action,images,projectName:projectMeta.name});
+    const missing=images.length-result.saved;
+    const summary='已导出 '+result.saved+' 张图片'+(missing?'，'+missing+' 张原图不可用':'');
+    if(!result.opened){
+      const destination=result.downloaded?'，已保存到「下载」中的「'+result.name+'」':'';
+      notice((folder?summary+'，':'')+'未能打开 Finder'+destination);
+    }else if(folder)notice(summary);
+    else if(result.downloaded)notice('原图已保存到「下载」');
+  }catch(error){notice(error.message);}
+  finally{exportingImages=false;}
+}
 viewport.addEventListener('contextmenu',e=>{
   if(gesture?.kind==='lens'){e.preventDefault();return;}
   if(e.target.closest(cardCaption)){e.preventDefault();return;}
@@ -3303,12 +3378,17 @@ viewport.addEventListener('contextmenu',e=>{
   if(!members.length)return;
   e.preventDefault();highlightSelection(state.selected);
   const pos=pointerAt(e),point=worldAt(pos.x,pos.y);
-  pendingMenu={point,refs,members,group:memberGroup,images};menu.hidden=false;
+  const originals=selectedImages(members);
+  pendingMenu={point,refs,members,group:memberGroup,images,originals};menu.hidden=false;
   const actions=[];
   const pin=members.length===1?normalizePin(findNode(members[0])?.node.pin):null;
   if(members.length===1&&(images.length===1||(pin?.type==='image'&&pin.url)))actions.push(['crop','编辑图片']);
   if(pin?.type==='video'||(refs.length===1&&resolveReference(refs[0]).file?.ext==='mp4'))actions.push(['trim','截取视频']);
   if(images.length>=2)actions.push(['compare','比对图片']);
+  if(originals.length){
+    if(members.length===1)actions.push(['copyImage','复制图片'],['revealImage','在 Finder 中显示']);
+    else actions.push(['imageFolder','打包成文件夹（'+originals.length+' 张）']);
+  }
   if(members.length===1&&findNode(id)?.node.kind==='canvasText')actions.push(['editText','编辑文本']);
   if(refs.length)actions.push(['generate','新建会话']);
   if(id&&members.length===1&&promptForNode(id)){
@@ -3350,6 +3430,11 @@ function renameCollection(group){
 }
 menu.onclick=async e=>{const btn=e.target.closest('[data-action]'),m=pendingMenu;if(!btn||!m)return;
   const action=btn.dataset.action;
+  if(action==='copyImage'||action==='revealImage'||action==='imageFolder'){
+    closeMenu();
+    if(action==='copyImage')return copyImage(m.originals[0].url);
+    return exportImages(action==='revealImage'?'reveal':'folder',m.originals);
+  }
   if(action==='nodeBorder'){
     const color=btn.dataset.color;
     for(const id of m.markable){
