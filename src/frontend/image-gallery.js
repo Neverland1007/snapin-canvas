@@ -51,26 +51,30 @@ function geometry(width,height,count){
   return {width,height,w,h,spacing,radius,fade,lift,offset,maxW,maxH};
 }
 
-// The lead cover comes forward as the outer covers recede from the lens.
-// A pair shares the lead motion, mirrored around the centre of the viewport.
-function entrance(progress,slot,offset,{spacing,h},pair){
-  const lead=pair||slot===0;
-  const delay=lead?0:.035+.055*(Math.min(3,Math.abs(slot))-1);
+// Anchor the entrance to the opening layout, even if a swipe moves the
+// rail mid-flight. A half-step puts two covers in front, mirrored in depth.
+function entrance(progress,offset,{spacing,h},count){
+  const pair=count===2;
+  const distance=Math.abs(offset);
+  const lead=pair||distance<=.5;
+  const rank=Math.floor(distance);
+  const delay=lead?0:.035+.055*(Math.min(3,rank)-1);
   const t=clamp((progress-delay)/(1-delay),0,1);
   const remain=(1-t)**3*(1+2.35*t);
   const settle=Math.sin(t*Math.PI*1.58)*(1-t)**2;
   const dir=Math.sign(offset);
   const opacity=smooth(Math.min(1,t*(lead?5.2:3.5)));
   if(lead){
+    const mirrored=pair||distance===.5;
     const punch=1+(t-1)**2*(2.5*(t-1)+1.5);
     return {
-      opacity,x:-offset*spacing*.59*remain,y:h*(.16*remain-.19*settle),
-      tilt:(pair?-dir*.79:-.62)*remain,bank:.42*remain,
-      spin:(pair?dir:1)*(-.22*remain+.09*settle),zoom:.26+.74*punch
+      opacity,x:-offset*spacing*(pair ? .59 : .4)*remain,y:h*(.16*remain-.19*settle),
+      tilt:(mirrored?-dir*.79:-.62)*remain,bank:.42*remain,
+      spin:(mirrored?dir:1)*(-.22*remain+.09*settle),zoom:.26+.74*punch
     };
   }
   return {
-    opacity,x:dir*spacing*(.98*remain-.22*settle),y:h*(-.37*remain+.26*settle),
+    opacity,x:dir*spacing*(.98*remain*(count<=5?rank:1)-.22*settle),y:h*(-.37*remain+.26*settle),
     tilt:-dir*1.08*remain,bank:-.26*remain,spin:-dir*.47*remain,zoom:1+1.16*remain
   };
 }
@@ -100,6 +104,7 @@ export function browseImages(items,returnFocus,api){
     return layout;
   }
   let view=measure(window.innerWidth,window.innerHeight);
+  const introCenter=count===2?view.offset:finite?Math.round(view.offset*2)/2:0;
   let frameId=0,last=0,intro=motion.matches?1:0,position=0,target=0,velocity=0,phase=0;
   let active=0,expanded=false,open=0,drag=null,snapTimer=0,wheelStart=0,closing=false;
   let switchingFull=false,positionTime=navigationTime;
@@ -285,7 +290,7 @@ export function browseImages(items,returnFocus,api){
       ' perspective('+height*1.207+'px) translateZ('+z+'px) rotateY('+tilt+'rad) rotateX('+roll+'rad) scale('+scale+')';
     let alpha=(1-.92*dim)*(1-.14*away);
     if(enter<1){
-      const pose=entrance(enter,slot,slot-scroll,view,count===2);
+      const pose=entrance(enter,slot-introCenter,view,count);
       transform='translate3d('+pose.x+'px,'+pose.y+'px,0) '+transform+
         ' rotateZ('+pose.spin+'rad) rotateY('+pose.tilt+'rad) rotateX('+pose.bank+'rad) scale('+pose.zoom+')';
       alpha*=pose.opacity;

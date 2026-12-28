@@ -281,7 +281,8 @@ try{
   assert.equal((await selected()).length,2);
   await page.setViewportSize({width:1360,height:850});
   for(const [i,id] of ['plush','sketch','drawing'].entries()){
-    if(i===0)await page.emulateMedia({reducedMotion:'no-preference'});
+    if(i===1)await page.setViewportSize({width:2000,height:1024});
+    if(i<2)await page.emulateMedia({reducedMotion:'no-preference'});
     await pic(id).click({modifiers:['Shift']});await right('fox');await menu('browse').click();
     await waitFor(0);assert.equal(await covers.count(),i+3);assert(await prev.isDisabled());
     if(i===0){
@@ -295,6 +296,23 @@ try{
       await page.emulateMedia({reducedMotion:'reduce'});
       await keys('Escape');await waitFor(1);
       await keys('Home');await waitFor(0);
+    }
+    if(i===1){
+      // The short row is already centred at this width. Check the moving
+      // covers, since the final positions alone cannot catch a crossover.
+      const gap=await gallery.evaluate(async dialog=>{
+        let smallest=Infinity;
+        const cards=[...dialog.querySelectorAll('.gallery-item')];
+        const start=performance.now();
+        do{
+          const boxes=cards.map(card=>card.getBoundingClientRect());
+          for(let j=1;j<boxes.length;j++)smallest=Math.min(smallest,boxes[j].left-boxes[j-1].right);
+          await new Promise(requestAnimationFrame);
+        }while(performance.now()-start<950);
+        return smallest;
+      });
+      assert(gap>0,'Four covers must remain in left-to-right order during entrance');
+      await page.emulateMedia({reducedMotion:'reduce'});
     }
     await shot('row-'+(i+3));
     await keys('End');await waitFor(i+2);assert(await next.isDisabled());
