@@ -54,6 +54,8 @@ function enter(dialog,finished){
     }
     if(!$('updateMore').hidden)reveal($('updateMore'),758,8);
   }
+  const launcher=$('desktopLauncher');
+  if(!launcher.hidden&&launcher.parentElement.classList.contains('update-actions'))reveal(launcher,540,14);
   track($('updateAction'),1300,t=>{
     const k=out(t,680,620);
     return pose(step(t,690,330),15*(1-k),.91+.09*k);

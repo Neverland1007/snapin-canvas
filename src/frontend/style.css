@@ -148,12 +148,45 @@ header {height:var(--board-header-height);padding:0 38px 0 24px;display:flex;ali
 #boardUpdate[data-complete] #updateVersion{font-size:16px;color:#e6e8eb}
 #boardUpdate[data-complete] #updateFooter{visibility:hidden}
 #boardUpdate[data-complete] #updateHeading::after{display:block;margin-top:5px;color:#a6adb9;content:"画板已保存，可以继续创作了。"}
+/* The full launcher row lives above the main action. Release summaries use the secondary line. */
+#boardUpdate[data-desktop]:is([data-complete],[data-check-only]){
+  height:fit-content;overflow:auto;
+}
+#boardUpdate[data-desktop][data-complete] .update-sky{max-height:calc(100dvh - 365px)}
+#boardUpdate[data-desktop][data-complete]:has(#desktopError:not([hidden])) .update-sky{max-height:calc(100dvh - 425px)}
+#boardUpdate[data-desktop][data-complete] #updateSummary{flex:none}
+#boardUpdate[data-desktop][data-complete] #updateFooter{display:none}
+#boardUpdate[data-desktop][data-complete] .update-actions{padding-bottom:28px}
+#boardUpdate[data-desktop][data-complete] .update-done{margin:6px auto 10px;width:36px;height:36px}
+#boardUpdate[data-desktop]:is([data-complete],[data-check-only]) .update-body{padding-bottom:25px}
+.update-actions>#desktopLauncher{
+  display:flex;align-items:center;gap:12px;text-align:left;padding:15px 0;margin-bottom:18px;border-block:1px solid #ffffff1c;
+}
+.desktop-copy strong,.desktop-copy small{display:block}
+.desktop-copy strong{font-size:15px;font-weight:550}
+.desktop-copy small{color:#a6adb9;font-size:12px;line-height:18px;margin-top:2px}
+#desktopInstall,#desktopAdded{margin-left:auto;white-space:nowrap;font-size:13px}
+.update-actions>#desktopLauncher button{background:#ffffff12;border:1px solid #ffffff24;padding:7px 13px;border-radius:30px;color:#eceef4}
+.update-actions>#desktopLauncher button:hover:enabled{background:#ffffff26}
+#desktopAdded{color:#a2ddc4;padding-right:4px}
+#desktopError{font-size:13px;color:#ffaba3;line-height:20px;margin:0 0 14px;overflow-wrap:anywhere}
+#boardUpdate .update-secondary:has(#desktopLauncher:not([hidden])){flex-wrap:wrap}
+#boardUpdate .update-secondary:has(#desktopLauncher:not([hidden])) button{padding-inline:8px}
+.update-secondary #desktopLauncher{position:relative}
+.update-secondary #desktopLauncher :is(img,.desktop-copy){display:none}
+.update-secondary #desktopLauncher::before{content:"";position:absolute;left:0;top:8px;height:11px;width:1px;background:#ffffff36}
+.update-secondary #desktopAdded{padding-inline:8px;line-height:26px}
+#boardUpdate:has(#updateDetails:not([hidden])) :is(#desktopLauncher,#desktopError){display:none}
 .update-flare{position:absolute;inset:0;opacity:0;pointer-events:none;mix-blend-mode:screen;background:radial-gradient(ellipse 95% 56% at 50% 11%,#ced4de,#afbccf29 66%,transparent)}
 @media(max-width:390px){
   #boardUpdate .update-body,#boardUpdate .update-actions{padding-inline:6%}
   #updateNotes{padding-left:0;font-size:14px}
   #updateNotes li{gap:10px}
   #boardUpdate .update-secondary button{padding-inline:12px}
+  .update-actions>#desktopLauncher{gap:7px}
+  .update-actions>#desktopLauncher button{padding-inline:9px}
+  #desktopLauncher img{width:35px;height:35px}
+  #desktopAdded{font-size:12px}
 }
 @media(max-height:650px){
   #boardUpdate:not([data-many]):has(#updateNotes strong) #updateNotes{margin-top:14px;gap:12px}

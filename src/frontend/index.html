@@ -1,6 +1,9 @@
 <!doctype html>
 <html lang="zh-CN">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#0d0d0d"><title>春游海报 · Snapin Canvas</title><link rel="stylesheet" href="style.css"><link rel="stylesheet" href="coach-panel.css"><link rel="stylesheet" href="coach-notes.css"></head>
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#0d0d0d"><title>春游海报 · Snapin Canvas</title>
+<link rel="icon" type="image/png" sizes="64x64" href="assets/favicon.png">
+<link rel="icon" type="image/svg+xml" sizes="any" href="assets/favicon.svg">
+<link rel="stylesheet" href="style.css"><link rel="stylesheet" href="coach-panel.css"><link rel="stylesheet" href="coach-notes.css"></head>
 <body>
 <svg width="0" height="0" aria-hidden="true" style="position:absolute"><defs>
   <symbol id="prompt-note-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
@@ -379,6 +382,13 @@
   <button type="button" id="updateClose" aria-label="关闭更新"><img src="assets/settings/close.svg" width="14" height="14" alt=""></button>
   <progress id="updateProgress" class="sr" max="100" aria-label="下载进度" hidden></progress>
   <div class="update-actions">
+    <div id="desktopLauncher" hidden>
+      <img src="assets/desktop-launcher.svg" width="44" height="44" loading="lazy" alt="">
+      <div class="desktop-copy"><strong>桌面启动器</strong><small id="desktopNote">双击打开最近的画板</small></div>
+      <button type="button" id="desktopInstall" disabled>添加到桌面</button>
+      <span id="desktopAdded" role="status" title="已添加到桌面，可将图标拖到程序坞" hidden>✓ 已添加</span>
+    </div>
+    <p id="desktopError" role="alert" hidden></p>
     <button type="button" id="updateAction"><span id="updateLabel">检查更新</span></button>
     <div id="updateFooter">
       <p id="updateMessage" role="status"></p>

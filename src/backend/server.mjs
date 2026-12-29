@@ -23,6 +23,7 @@ import {clipboardAttachment,imageExporter} from './image-export.mjs';
 import {collectProjectAssets} from '../components/project-assets.mjs';
 import {coachService} from '../coach/service.mjs';
 import {boardStorage} from '../coach/profile.mjs';
+import {desktopLauncher} from './desktop-launcher.mjs';
 import {busyWriter,teamUpdates} from './team-updates.mjs';
 import {imageService,keychain,sunburstNode} from './sunburst.mjs';
 import {dispatchNote,serverName,toolName} from './sunburst-tool.mjs';
@@ -208,6 +209,9 @@ const previousImageDispatchNote='画布会显示进度和成图。本轮已提�
 // Preserve public stylesheet URLs so relative asset references keep working.
 const pages = new Map([
   ['index.html', 'src/frontend/index.html'],
+  ['assets/favicon.svg','assets/favicon.svg'],
+  ['assets/favicon.png','assets/favicon.png'],
+  ['assets/desktop-launcher.svg','assets/desktop-launcher.svg'],
   ['style.css', 'src/frontend/style.css'],
   ['coach-panel.css', 'src/coach/coach-panel.css'],
   ['coach-notes.css', 'src/coach/coach-notes.css']
@@ -1308,6 +1312,8 @@ async function submitClarification({id,turnId,itemId,answers,requestId}){
 const updates=teamUpdates({base,port,storageScope,storedProjects,
   closeEvents:()=>{for(const stream of imageSubscribers)stream.end();},
   busy:()=>busyWriter(writers)||clarificationSending.size||sunburst.busy()||largeImages.busy()||coach.busy()});
+const desktop=updates&&process.platform==='darwin'&&!memberMode?
+  desktopLauncher({scope:storageScope,port,personal:legacyPreferences,projectDir,workspace:boardFolder}):null;
 const server=http.createServer(async(req,res)=>{
   let release;
   const json=(data,status=200)=>{res.writeHead(status,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end(JSON.stringify(data));};
@@ -1325,7 +1331,7 @@ const server=http.createServer(async(req,res)=>{
       res.on('close',()=>imageSubscribers.delete(res));
       return;
     }
-    if(req.method==='GET' && url.pathname==='/api/session') return json({token,storageScope,memberMode,legacyPreferences,...(process.env.BOARD_INSTANCE?{instance:process.env.BOARD_INSTANCE}:{}),...updates?.session()});
+    if(req.method==='GET' && url.pathname==='/api/session') return json({token,storageScope,memberMode,legacyPreferences,...(process.env.BOARD_INSTANCE?{instance:process.env.BOARD_INSTANCE}:{}),...updates?.session(),...(desktop?{desktopLauncher:true}:{})});
     if(req.method==='GET' && url.pathname==='/api/version') return json(await canvasVersion());
     if(req.method==='POST' && url.pathname.startsWith('/api/')){
       if(req.headers['x-board-token']!==token) return json({error:'请刷新页面重新连接'},403);
@@ -1335,6 +1341,12 @@ const server=http.createServer(async(req,res)=>{
         return json(await updates.handle(action,await readBody(req,4096),res));
       }
       release=updates?.track(res);
+      if(desktop&&(url.pathname==='/api/desktop-status'||url.pathname==='/api/desktop-install')){
+        if(req.headers.origin!==origin)return json({error:'仅限画板内操作'},403);
+        const input=await readBody(req,1024);
+        if(!input||typeof input!=='object'||Array.isArray(input)||Object.keys(input).length)return json({error:'请求无效'},400);
+        return json(await desktop(url.pathname==='/api/desktop-install'));
+      }
       if(url.pathname==='/api/image-export'||url.pathname==='/api/clipboard-attachment'){
         if(req.headers.origin!==origin)return json({error:'仅限画板内操作'},403);
         if(url.pathname==='/api/clipboard-attachment'){

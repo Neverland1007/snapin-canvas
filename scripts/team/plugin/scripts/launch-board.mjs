@@ -59,7 +59,7 @@ function send(child,message){
 }
 async function boot(entry,trial){
   const child=fork(join(root,entry.id,'server.mjs'),[],{
-    cwd:workspace,execArgv:[],env:{...process.env,BOARD_PORT:String(port),BOARD_INSTANCE:instance,
+    cwd:workspace,execArgv:[],env:{...process.env,BOARD_PORT:String(port),BOARD_INSTANCE:instance,CANVAS_TEAM_PLUGIN:bundle,
       CANVAS_TEAM_BUILD:entry.version, CANVAS_TEAM_TRIAL:trial?JSON.stringify(trial):'',
       BOARD_WORKSPACE:workspace,BOARD_PROJECT_DIR:join(data,'工程'),BOARD_UPLOAD_DIR:join(data,'上传素材'),
       BOARD_GPT_LIBRARY:join(data,'ChatGPT 快照'),BOARD_PINTEREST_PROFILE:join(data,'Pinterest')}

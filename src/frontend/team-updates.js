@@ -124,12 +124,68 @@ function noteRow(note){
   return li;
 }
 
+function bindDesktopLauncher(api,dialog){
+  const row=$('desktopLauncher'),button=$('desktopInstall'),added=$('desktopAdded'),error=$('desktopError');
+  const secondary=dialog.querySelector('.update-secondary');
+  dialog.setAttribute('data-desktop','');
+  let adding=false,request=0;
+  async function refresh(install=false){
+    if(adding)return;
+    const id=++request;
+    adding=install;
+    error.hidden=added.hidden=button.disabled=true;
+    button.hidden=false;
+    button.textContent=install?'添加中…':'检查中…';
+    $('desktopNote').textContent='双击打开最近的画板';
+    try{
+      const {installed}=await api(install?'desktop-install':'desktop-status',{},false);
+      if(id!==request)return;
+      if(install&&!installed){
+        error.textContent='未找到桌面启动器，请重试。';
+        error.hidden=false;
+      }
+      if(installed){
+        added.hidden=false;
+        button.hidden=true;
+        $('desktopNote').textContent='可将桌面图标拖到程序坞';
+      }
+    }catch(e){
+      if(id!==request)return;
+      error.textContent=e.rejected?e.message:'无法连接本机画板，请稍后重试。';
+      error.hidden=false;
+    }finally{
+      if(id===request){
+        adding=false;
+        button.disabled=false;
+        button.textContent='添加到桌面';
+      }
+    }
+  }
+  button.onclick=()=>refresh(true);
+  return {
+    refresh,
+    render(release,installing){
+      row.hidden=installing;
+      if(installing)error.hidden=true;
+      // While a release is offered, keep the summary and its primary action in place.
+      if(release){
+        if(row.parentNode!==secondary)secondary.append(row);
+      }else if(row.parentNode===secondary)error.before(row);
+    }
+  };
+}
+
 export function mountUpdates({api,info,save,project,waiting,notice}){
   const logo=$('projectLogo'),dialog=$('boardUpdate'),title=$('updateTitle'),message=$('updateMessage');
   const action=$('updateAction'),later=$('updateLater'),close=$('updateClose'),bar=$('updateProgress');
   const skip=$('updateSkip');
   const motion=bindUpdateMotion(dialog),notes=bindNotes(dialog,motion);
   const label=$('updateLabel');
+  const desktop=info.desktopLauncher===true?bindDesktopLauncher(api,dialog):null;
+  function openPanel(){
+    void desktop?.refresh();
+    motion.open();
+  }
   let complete=false;
   const client=crypto.randomUUID();
   const call=(method,params)=>api('update-'+method,{client,...params},false);
@@ -184,6 +240,7 @@ export function mountUpdates({api,info,save,project,waiting,notice}){
       version.replaceChildren('v'+info.version+'   →   ',target,'   ·   '+(release.size/1048576).toFixed(1)+' MB');
     }else version.textContent=complete?'已更新至 Snapin Canvas '+info.version:'当前版本 v'+info.version;
     notes.render(release);
+    desktop?.render(release,installing);
     skip.hidden=!release||installing||!canPrefetch;
     skip.disabled=checking||changing;
     skip.textContent=skipped?'恢复提醒':'跳过此版本';
@@ -404,7 +461,7 @@ export function mountUpdates({api,info,save,project,waiting,notice}){
   dialog.oncancel=e=>{e.preventDefault();if(!notes.back())dismiss()};
   logo.setAttribute('aria-haspopup','dialog');
   logo.onclick=()=>{
-    motion.open();
+    openPanel();
     if(!installing&&!checking)void check(true);
   };
   if(info.attempt){
@@ -424,6 +481,6 @@ export function mountUpdates({api,info,save,project,waiting,notice}){
   setInterval(refresh,60*1000);
   if(complete){
     render();
-    motion.open();
+    openPanel();
   }else void check();
 }

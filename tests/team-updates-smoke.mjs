@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import {spawn,execFileSync} from 'node:child_process';
 import {generateKeyPairSync} from 'node:crypto';
 import {once} from 'node:events';
-import {mkdtemp,readFile,rm} from 'node:fs/promises';
+import {mkdir,mkdtemp,readFile,readdir,rename,rm,writeFile} from 'node:fs/promises';
 import {createServer,request} from 'node:http';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -16,6 +16,8 @@ import {build,signed} from '../scripts/team/package.mjs';
 const home=await mkdtemp(join(tmpdir(),'team-update-smoke-'));
 const {privateKey:key}=generateKeyPairSync('ed25519');
 const data=join(home,'团队测试');
+const desktop=join(home,'Desktop');
+await mkdir(desktop);
 const notes=['缩放大画板时，图片显示更流畅','支持沉浸式图片预览','优化图片编辑器的进入和返回动效'];
 let outage=false,checks=0;
 let envelope,payload,server,browser,tab,upload,holdDownload,downloads=0;
@@ -113,6 +115,12 @@ try{
   };
   const msg=pattern=>tab.locator('#updateMessage').filter({hasText:pattern}).waitFor();
   await open(tab);
+  assert.deepEqual(await tab.locator('link[rel="icon"]').evaluateAll(icons=>Promise.all(icons.map(async link=>{
+    const img=new Image();img.src=link.href;await img.decode();
+    return [link.type,img.naturalWidth,img.naturalHeight];
+  }))),[['image/png',64,64],['image/svg+xml',32,32]]);
+  assert.equal((await fetch(url+'/assets/desktop-launcher.icns')).status,404);
+  assert.equal((await fetch(url+'/src/backend/desktop-open.mjs')).status,404);
   const logoSize=()=>logo.locator('img').evaluate(img=>{
     const {width,height}=img.getBoundingClientRect();
     return [width,height];
@@ -383,7 +391,41 @@ try{
   assert.equal(await tab.locator('#updateTitle').innerText(),'更新完成');
   assert.equal(await tab.locator('#projectLogo.has-update').count(),0);
   await testShot('complete');
-  await button.click();
+  assert.deepEqual(await readdir(desktop),[],'updating must not add an app automatically');
+  if(process.platform==='darwin'){
+    assert.equal((await post('desktop-install',{},'bad')).status,403);
+    assert.equal((await post('desktop-install',{},after.token,'https://example.org')).status,403);
+    assert.equal((await post('desktop-install',{path:home},after.token)).status,400);
+    const add=tab.locator('#desktopInstall:enabled');
+    await add.waitFor();
+    await add.click();
+    await tab.locator('#desktopAdded').waitFor();
+    const bundle=join(desktop,'Snapin Canvas 团队版.app');
+    const resources=join(bundle,'Contents','Resources');
+    execFileSync('/usr/bin/codesign',['--verify','--strict',bundle]);
+    assert.deepEqual(await readFile(join(resources,'applet.icns')),await readFile('assets/desktop-launcher.icns'));
+    const openDesktop=()=>execFileSync('/bin/sh',['start.sh'],{env,cwd:resources,encoding:'utf8',timeout:10000}).trim();
+    assert.equal(openDesktop(),url+'/');
+    assert.equal((await state()).token,after.token);
+    await rename(bundle,join(home,'removed.app'));
+    await button.click();
+    await clickLogo();
+    await add.waitFor();
+    await writeFile(bundle,'keep');
+    await add.click();
+    await tab.locator('#desktopError').filter({hasText:'同名'}).waitFor();
+    assert.equal(await readFile(bundle,'utf8'),'keep');
+    await rm(bundle);
+    await add.click();
+    await tab.locator('#desktopAdded').waitFor();
+    assert.deepEqual(await (await post('desktop-install',{},after.token)).json(),{installed:true});
+    assert.deepEqual(await readdir(desktop),['Snapin Canvas 团队版.app']);
+    console.log('PASS optional desktop install, reuse, path guard, conflict and re-add via version panel');
+    await tab.keyboard.press('Escape');
+  }else{
+    assert(await tab.locator('#desktopLauncher').isHidden());
+    await button.click();
+  }
   await tab.locator('#boardUpdate').waitFor({state:'hidden'});
   await tab.locator('#updateAction:enabled').waitFor({state:'attached'});
   assert.equal(downloads,baseline+1,'manual install must reuse the verified package');
