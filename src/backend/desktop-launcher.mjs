@@ -23,11 +23,12 @@ async function teamPlugin(){
 
 // Older Macs keep the static AppleScript launcher. Neither shell source nor paths come from HTTP.
 // osacompile provides a native applet on both Intel and Apple Silicon Macs.
+const automation='用于切回已打开的 Snapin Canvas 画板标签页，避免重复打开。';
 const script=`on run
   try
     set resources to (POSIX path of (path to me)) & "Contents/Resources/"
-    set address to do shell script "cd " & quoted form of resources & " && /bin/sh start.sh"
-    do shell script "/usr/bin/open " & quoted form of address
+    set address to do shell script "cd " & quoted form of resources & " && /bin/sh start.sh --reuse"
+    if address is not "focused" then do shell script "/usr/bin/open " & quoted form of address
   on error reason
     display alert "无法打开 Snapin Canvas" message reason as warning
   end try
@@ -35,7 +36,7 @@ end run`;
 const shell=`set -eu
 export PATH="/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin:$PATH"
 for runtime in "$(cat node-path)" "/Applications/ChatGPT.app/Contents/Resources/node" /opt/homebrew/bin/node /usr/local/bin/node; do
-  if [ -x "$runtime" ]; then exec "$runtime" desktop-open.mjs; fi
+  if [ -x "$runtime" ]; then exec "$runtime" desktop-open.mjs "$@"; fi
 done
 echo '请先安装 ChatGPT 桌面端或 Node.js。' >&2
 exit 1
@@ -52,6 +53,25 @@ function dockArt(icon){
   throw Error('启动器图标缺少原图。');
 }
 
+// Give the worker its own Launch Services identity before it can load AppKit.
+// Sign inside out. The outer bundle owns the scripts and the single board.json.
+async function buildFocusAgent(app,id,bin){
+  const agent=join(app,'Contents','Helpers','SnapinFocus.app');
+  const exe=join(agent,'Contents','MacOS','SnapinFocus');
+  const plist=join(agent,'Contents','Info.plist');
+  await mkdir(dirname(exe),{recursive:true});
+  await copyFile(bin,exe);
+  await chmod(exe,0o755);
+  await writeFile(plist,JSON.stringify({
+    CFBundleIdentifier:id+'.focus',CFBundleExecutable:'SnapinFocus',CFBundlePackageType:'APPL',
+    CFBundleName:'Snapin Focus',CFBundleVersion:'1',LSMinimumSystemVersion:'13.0',
+    LSUIElement:true,NSAppleEventsUsageDescription:automation
+  }));
+  await tool('plutil',['-convert','xml1',plist]);
+  await tool('codesign',['--force','-s','-','--timestamp=none',agent]);
+  await tool('codesign',['--verify','--strict',agent]);
+}
+
 async function build(app,config){
   const dir=join(app,'Contents','Resources'),plist=join(app,'Contents','Info.plist');
   const id='local.snapin.canvas.'+(config.personal?'personal':'team');
@@ -63,17 +83,21 @@ async function build(app,config){
     await mkdir(dir);
     await copyFile(new URL('./dock/SnapinLauncher',import.meta.url),bin);
     await chmod(bin,0o755);
+    await buildFocusAgent(app,id,bin);
     await copyFile(new URL('./dock/Water.metal',import.meta.url),join(dir,'Water.metal'));
     await writeFile(plist,JSON.stringify({
       CFBundleIdentifier:id,CFBundleExecutable:'SnapinLauncher',CFBundlePackageType:'APPL',
       CFBundleName:config.personal?'Snapin Canvas':'Snapin Canvas 团队版',CFBundleIconFile:'applet.icns',
-      CFBundleVersion:'4',CFBundleShortVersionString:'1.3',LSMinimumSystemVersion:'13.0',
-      NSHighResolutionCapable:true,SnapinScope:config.scope,SnapinPort:config.port
+      CFBundleVersion:'6',CFBundleShortVersionString:'1.4.1',LSMinimumSystemVersion:'13.0',
+      NSAppleEventsUsageDescription:automation,NSHighResolutionCapable:true,SnapinScope:config.scope,SnapinPort:config.port
     }));
     await tool('plutil',['-convert','xml1',plist]);
   }else{
     await tool('osacompile',['-o',app,'-e',script]);
     await tool('plutil',['-insert','CFBundleIdentifier','-string',id,plist]);
+    // Some osacompile versions already include this key.
+    const usage=['NSAppleEventsUsageDescription','-string',automation,plist];
+    await tool('plutil',['-replace',...usage]).catch(()=>tool('plutil',['-insert',...usage]));
     await tool('plutil',['-insert','SnapinScope','-string',config.scope,plist]);
     await tool('plutil',['-insert','SnapinPort','-integer',String(config.port),plist]);
     await tool('plutil',['-remove','CFBundleIconName',plist]).catch(()=>{});
@@ -81,7 +105,9 @@ async function build(app,config){
   }
   await copyFile(new URL('../../assets/desktop-launcher.icns',import.meta.url),join(dir,'applet.icns'));
   if(native)await writeFile(join(dir,'Icon.png'),dockArt(await readFile(join(dir,'applet.icns'))));
-  await copyFile(new URL('./desktop-open.mjs',import.meta.url),join(dir,'desktop-open.mjs'));
+  for(const file of ['desktop-open.mjs','desktop-focus.js']){
+    await copyFile(new URL('./'+file,import.meta.url),join(dir,file));
+  }
   await writeFile(join(dir,'board.json'),JSON.stringify(config),{mode:0o600});
   await writeFile(join(dir,'node-path'),process.execPath,{mode:0o600});
   await writeFile(join(dir,'start.sh'),shell,{mode:0o600});

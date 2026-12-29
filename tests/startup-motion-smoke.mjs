@@ -72,7 +72,9 @@ try{
     body:JSON.stringify({id:'default',name:'启动测试',revision:0,board:{lanes:[],selected:[],positions:{},camera:{x:0,y:0,z:1},prompt:''}})});
   assert.equal(seed.status,200);
   const wide=await context.newPage();
-  await open(wide);
+  await wide.goto(origin+'/#snapin-dock');await ready(wide);
+  assert.equal(new URL(wide.url()).hash,'#snapin-dock');
+  assert.equal(new URL(wide.url()).searchParams.get('project'),'default');
   await wide.waitForFunction(()=>document.querySelector('#startupMotion')?.currentTime>0);
   assert(await video(wide).isVisible(),'Board should render while the film is playing');
   assert.equal(await video(wide).evaluate(v=>v.duration),3.5);
@@ -83,6 +85,7 @@ try{
   await shot(wide,'board');
   requests.length=0;
   await wide.reload();await ready(wide);
+  assert.equal(new URL(wide.url()).hash,'#snapin-dock');
   assert.equal(await video(wide).count(),0);
   const second=await context.newPage();
   await open(second);

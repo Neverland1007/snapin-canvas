@@ -1,23 +1,37 @@
 import AppKit
 
 // Only the locally signed app carries this machine's launch settings.
-// desktop-open.mjs owns startup, scope checks and the team/personal distinction.
-private struct Board: Decodable, Sendable {
+// desktop-open.mjs remains the cold-start and recovery path.
+struct Board: Decodable, Sendable {
     let port: Int
+    let scope: String
+    let instance: String?
+    var root: String { "http://127.0.0.1:\(port)/" }
     let personal: Bool
     let codexHome: String?
     let codexCLI: String
 
-    static var resources: URL { Bundle.main.resourceURL! }
+    static let isFocusAgent = Bundle.main.bundleIdentifier?.hasSuffix(".focus") == true
+
+    // The nested agent reads the same signed resources as its containing app.
+    static var resources: URL {
+        if isFocusAgent {
+            return Bundle.main.bundleURL.deletingLastPathComponent().deletingLastPathComponent()
+                .appendingPathComponent("Resources", isDirectory: true)
+        }
+        return Bundle.main.resourceURL!
+    }
     static func load() throws -> Board {
         let data = try Data(contentsOf: resources.appendingPathComponent("board.json"))
         return try JSONDecoder().decode(Board.self, from: data)
     }
 
-    func address() throws -> URL {
+    enum Destination { case focused, open(URL) }
+
+    func destination(reuse: Bool) throws -> Destination {
         let process = Process(), output = Pipe()
         process.executableURL = URL(fileURLWithPath: "/bin/sh")
-        process.arguments = ["start.sh"]
+        process.arguments = reuse ? ["start.sh", "--reuse"] : ["start.sh"]
         process.currentDirectoryURL = Board.resources
         process.standardOutput = output
         process.standardError = FileHandle.nullDevice
@@ -25,15 +39,20 @@ private struct Board: Decodable, Sendable {
         let reply = output.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
         let expected = "http://127.0.0.1:\(port)/"
-        guard process.terminationStatus == 0, (1...65535).contains(port),
-              reply == Data((expected + "\n").utf8), let url = URL(string: expected)
+        guard process.terminationStatus == 0, (1...65535).contains(port)
         else { throw CocoaError(.fileReadCorruptFile) }
-        return url
+        if reuse && reply == Data("focused\n".utf8) { return .focused }
+        let marked = reuse && reply == Data((expected + "#snapin-dock\n").utf8)
+        guard marked || reply == Data((expected + "\n").utf8),
+              let url = URL(string: marked ? expected + "#snapin-dock" : expected)
+        else { throw CocoaError(.fileReadCorruptFile) }
+        return .open(url)
     }
 }
 
 @main @MainActor
 final class SnapinLauncher: NSObject, NSApplicationDelegate {
+    private let focus = TabFocus()
     private let board: Board
     private let dock: LiveDock
     private var opening = false
@@ -46,6 +65,19 @@ final class SnapinLauncher: NSObject, NSApplicationDelegate {
     }
 
     static func main() {
+        let worker = CommandLine.arguments.contains("--focus-worker")
+        if Board.isFocusAgent || worker {
+            guard Board.isFocusAgent, worker,
+                  Bundle.main.object(forInfoDictionaryKey: "LSUIElement") as? Bool == true,
+                  let board = try? Board.load() else { exit(1) }
+            // LSUIElement keeps the agent off the Dock from process creation.
+            // Prohibit activation before loading any browser automation code.
+            let app = NSApplication.shared
+            app.setActivationPolicy(.prohibited)
+            guard app.activationPolicy() != .regular else { exit(1) }
+            runFocusWorker(board)
+            return
+        }
         let check = CommandLine.arguments.contains("--check")
         guard let board = try? Board.load() else {
             if !check { showError() }
@@ -53,7 +85,7 @@ final class SnapinLauncher: NSObject, NSApplicationDelegate {
         }
         // Exercise the signed app bundle without opening a browser or reading usage.
         if check {
-            guard let address = try? board.address() else { exit(1) }
+            guard case .open(let address) = try? board.destination(reuse: false) else { exit(1) }
             print(address.absoluteString)
             return
         }
@@ -77,6 +109,7 @@ final class SnapinLauncher: NSObject, NSApplicationDelegate {
         let top = NSMenuItem()
         menu.addItem(top)
         actions.addItem(item(openTitle, #selector(open), "o"))
+        actions.addItem(item("在新标签页打开", #selector(openNewTab), "t"))
         actions.addItem(item("刷新 Codex 用量", #selector(refresh), "r"))
         actions.addItem(.separator())
         actions.addItem(item("退出 Snapin Canvas", #selector(quit), "q"))
@@ -91,17 +124,25 @@ final class SnapinLauncher: NSObject, NSApplicationDelegate {
         return false
     }
 
-    @objc private func open() {
+    @objc private func open() { launch(reuse: true) }
+    @objc private func openNewTab() { launch(reuse: false) }
+
+    private func launch(reuse: Bool) {
         let now = ProcessInfo.processInfo.systemUptime
-        guard !opening, now - lastOpen > 0.8 else { return }
+        guard !opening, !reuse || now - lastOpen > 0.8 else { return }
         lastOpen = now
         opening = true
         Task {
             defer { opening = false }
-            let address = await Task.detached { [board] in try? board.address() }.value
-            guard let address, NSWorkspace.shared.open(address) else {
-                Self.showError()
-                return
+            var destination = reuse ? await focus.destination(for: board) : nil
+            if destination == nil {
+                destination = await Task.detached { [board] in try? board.destination(reuse: reuse) }.value
+            }
+            switch destination {
+            case .focused: return
+            case .open(let address):
+                if !NSWorkspace.shared.open(address) { Self.showError() }
+            case nil: Self.showError()
             }
         }
     }
@@ -122,6 +163,7 @@ final class SnapinLauncher: NSObject, NSApplicationDelegate {
         }
         menu.addItem(.separator())
         menu.addItem(item(openTitle, #selector(open)))
+        menu.addItem(item("在新标签页打开", #selector(openNewTab)))
         menu.addItem(item("刷新 Codex 用量", #selector(refresh)))
         let badge = item("显示百分比", #selector(toggle))
         badge.state = dock.showPercent ? .on : .off

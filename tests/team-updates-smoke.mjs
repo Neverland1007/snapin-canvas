@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import {spawn,execFileSync} from 'node:child_process';
 import {generateKeyPairSync} from 'node:crypto';
 import {once} from 'node:events';
-import {mkdir,mkdtemp,readFile,readdir,rename,rm,writeFile} from 'node:fs/promises';
+import {copyFile,mkdir,mkdtemp,readFile,readdir,rename,rm,writeFile} from 'node:fs/promises';
 import {createServer,request} from 'node:http';
 import {tmpdir,release as osRelease} from 'node:os';
 import {join} from 'node:path';
@@ -120,7 +120,7 @@ try{
     return [link.type,img.naturalWidth,img.naturalHeight];
   }))),[['image/png',64,64],['image/svg+xml',32,32]]);
   assert.equal((await fetch(url+'/assets/desktop-launcher.icns')).status,404);
-  for(const file of ['desktop-open.mjs','dock/SnapinLauncher','dock/Water.metal']){
+  for(const file of ['desktop-open.mjs','desktop-focus.js','dock/SnapinLauncher','dock/Water.metal']){
     assert.equal((await fetch(url+'/src/backend/'+file)).status,404);
   }
   const logoSize=()=>logo.locator('img').evaluate(img=>{
@@ -406,10 +406,38 @@ try{
     const resources=join(bundle,'Contents','Resources');
     execFileSync('/usr/bin/codesign',['--verify','--strict',bundle]);
     assert.deepEqual(await readFile(join(resources,'applet.icns')),await readFile('assets/desktop-launcher.icns'));
+    assert.deepEqual(await readFile(join(resources,'desktop-focus.js')),await readFile('src/backend/desktop-focus.js'));
+    assert.match(execFileSync('/usr/bin/plutil',['-extract','NSAppleEventsUsageDescription','raw',join(bundle,'Contents/Info.plist')],{encoding:'utf8'}),/标签页/);
     const openDesktop=()=>execFileSync('/bin/sh',['start.sh'],{env,cwd:resources,encoding:'utf8',timeout:10000}).trim();
     assert.equal(openDesktop(),url+'/');
+    // Exercise the installed entry point and argument forwarding without
+    // prompting for Automation or changing tabs in the developer's browser.
+    const fixture=await mkdtemp(join(home,'tab-focus-'));
+    for(const file of ['node-path','board.json','start.sh','desktop-open.mjs']){
+      await copyFile(join(resources,file),join(fixture,file));
+    }
+    const launchDesktop=(...args)=>execFileSync('/bin/sh',['start.sh',...args],{env,cwd:fixture,encoding:'utf8',timeout:10000}).trim();
+    for(const [status,expected] of [['focused','focused'],['missing',url+'/#snapin-dock'],
+      ['fallback',url+'/'],['https://example.org/',url+'/']]){
+      await writeFile(join(fixture,'desktop-focus.js'),'function run(){return '+JSON.stringify(status)+'}');
+      assert.equal(launchDesktop('--reuse'),expected);
+      if(status==='focused')assert.equal(launchDesktop(),url+'/');
+    }
     if(Number.parseInt(osRelease(),10)>=22){
       const launcher=join(bundle,'Contents','MacOS','SnapinLauncher');
+      const agent=join(bundle,'Contents','Helpers','SnapinFocus.app');
+      const metadata=app=>JSON.parse(execFileSync('/usr/bin/plutil',
+        ['-convert','json','-o','-',join(app,'Contents','Info.plist')],{encoding:'utf8'}));
+      const mainInfo=metadata(bundle),agentInfo=metadata(agent);
+      assert(!mainInfo.LSUIElement&&!mainInfo.LSBackgroundOnly);
+      assert.equal(agentInfo.LSUIElement,true);
+      assert.equal(agentInfo.CFBundleIdentifier,mainInfo.CFBundleIdentifier+'.focus');
+      assert.equal(agentInfo.CFBundleExecutable,'SnapinFocus');
+      assert.equal(agentInfo.NSAppleEventsUsageDescription,mainInfo.NSAppleEventsUsageDescription);
+      execFileSync('/usr/bin/codesign',['--verify','--deep','--strict',bundle]);
+      // An empty input pipe checks resource loading and shutdown without any browser request.
+      execFileSync(join(agent,'Contents','MacOS','SnapinFocus'),['--focus-worker'],
+        {env,input:'',timeout:15000});
       assert.equal(execFileSync(launcher,['--check'],{env,encoding:'utf8',timeout:10000}).trim(),url+'/');
       const config=JSON.parse(await readFile(join(resources,'board.json')));
       assert.equal(config.codexCLI,env.BOARD_CODEX);

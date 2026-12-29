@@ -1,14 +1,29 @@
 // Copied into the desktop app. Always go through the installed launcher so
 // later upgrades, rollback and the user's original workspace stay intact.
-import {spawn} from 'node:child_process';
+import {execFile,spawn} from 'node:child_process';
 import {access,readFile} from 'node:fs/promises';
 import {join} from 'node:path';
-import {pathToFileURL} from 'node:url';
+import {promisify} from 'node:util';
+import {fileURLToPath,pathToFileURL} from 'node:url';
 import {setTimeout as pause} from 'node:timers/promises';
 
 const config=JSON.parse(await readFile(new URL('./board.json',import.meta.url)));
 const {port,scope,instance,personal,folder,workspace,plugin,codexHome}=config;
 const url='http://127.0.0.1:'+port+'/';
+
+// Only a normal user launch may ask the default browser to select a tab.
+// The check and explicit new-tab paths never request Automation permission.
+async function destination(){
+  if(!process.argv.includes('--reuse'))return url;
+  const script=fileURLToPath(new URL('./desktop-focus.js',import.meta.url));
+  try{
+    const {stdout}=await promisify(execFile)('/usr/bin/osascript',['-l','JavaScript',script,url],
+      {timeout:15000,maxBuffer:4096,killSignal:'SIGKILL'});
+    if(stdout.trim()==='focused')return 'focused';
+    if(stdout.trim()==='missing')return url+'#snapin-dock';
+  }catch{}
+  return url;
+}
 
 async function status(){
   const res=await fetch(url+'api/session',{redirect:'error',signal:AbortSignal.timeout(2000)}).catch(error=>{
@@ -53,8 +68,8 @@ try{
     state=await status();
   }
   if(state!=='ready')throw Error('画板启动超时，请稍后重试。');
-  // The applet opens this constant local address only after identity checks.
-  console.log(url);
+  // Only look for tabs after the service has proved its board identity.
+  console.log(await destination());
 }catch(error){
   console.error(error.code?'无法打开原画板，请检查安装目录与文件访问权限。':error.message);
   process.exitCode=1;
