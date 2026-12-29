@@ -27,7 +27,7 @@ header {height:var(--board-header-height);padding:0 38px 0 24px;display:flex;ali
   border:0;border-radius:29px;color:#f7f9fd;background:linear-gradient(black 38%,#050609 96%);
   font:14px/1.5 -apple-system,BlinkMacSystemFont,"PingFang SC",system-ui,sans-serif;text-align:center;
   box-shadow:0 24px 60px #0006,0 0 100px -30px #0008,0 4px 12px #0003;color-scheme:dark;
-  --scroll-track:#08090a;--scroll-thumb:#414248;overscroll-behavior:contain;
+  --scroll-track:transparent;--scroll-thumb:#b6c0d180;overscroll-behavior:contain;
 }
 #boardUpdate[open],#updateSummary,#updateDetails,#boardUpdate .update-body{display:flex;flex-direction:column}
 #boardUpdate[data-many]{height:628px}
@@ -80,7 +80,13 @@ header {height:var(--board-header-height);padding:0 38px 0 24px;display:flex;ali
 }
 #updateVersion{margin:10px 0 0;color:#a6adb9;overflow-wrap:anywhere;line-height:18px;font-variant-numeric:tabular-nums;white-space:pre-wrap}
 #updateVersion strong{font-weight:550;color:#e6e8eb}
-#updateNotes,#updateList{overflow-wrap:anywhere;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;text-align:left}
+/* Keep the shared dialog scrollbar, including its input-driven idle timeout. */
+@property --visible-scroll-thumb {syntax:"<color>";inherits:true;initial-value:transparent}
+#updateNotes,#updateList{overflow-wrap:anywhere;overflow:auto;overscroll-behavior:contain;text-align:left}
+@media (prefers-reduced-motion:no-preference) {
+  #updateNotes,#updateList{transition:--visible-scroll-thumb .18s ease-out}
+  #updateNotes.is-scrolling,#updateList.is-scrolling{transition-duration:.06s}
+}
 #updateNotes{
   /* Let entering rows use the spare space above the fixed actions. */
   flex:1;margin:22px 0 0;padding:2px 0 2px 6%;list-style:none;display:flex;flex-direction:column;gap:16px;

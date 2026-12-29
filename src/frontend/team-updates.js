@@ -42,10 +42,14 @@ function bindNotes(dialog,motion){
   const resize=new ResizeObserver(fitNotes);
   resize.observe(notes);
   function expand(show){
-    details.hidden=!show;
+    // Reset with a live scroll box on Back and on reopening a closed dialog.
+    if(show)details.hidden=false;
+    list.scrollTop=0;
+    list.classList.remove('is-scrolling');
+    if(!show)details.hidden=true;
     $('updateSummary').hidden=show;
     dialog.setAttribute('aria-labelledby',show?'updateDetailTitle':'updateTitle');
-    dialog.scrollTop=list.scrollTop=0;
+    dialog.scrollTop=0;
     if(dialog.open){
       motion.sync();
       (show?$('updateBack'):more).focus({preventScroll:true});
