@@ -6,7 +6,7 @@ import {generateKeyPairSync} from 'node:crypto';
 import {once} from 'node:events';
 import {mkdir,mkdtemp,readFile,readdir,rename,rm,writeFile} from 'node:fs/promises';
 import {createServer,request} from 'node:http';
-import {tmpdir} from 'node:os';
+import {tmpdir,release as osRelease} from 'node:os';
 import {join} from 'node:path';
 import {setTimeout as pause} from 'node:timers/promises';
 import {gunzipSync,gzipSync} from 'node:zlib';
@@ -120,7 +120,9 @@ try{
     return [link.type,img.naturalWidth,img.naturalHeight];
   }))),[['image/png',64,64],['image/svg+xml',32,32]]);
   assert.equal((await fetch(url+'/assets/desktop-launcher.icns')).status,404);
-  assert.equal((await fetch(url+'/src/backend/desktop-open.mjs')).status,404);
+  for(const file of ['desktop-open.mjs','dock/SnapinLauncher','dock/Water.metal']){
+    assert.equal((await fetch(url+'/src/backend/'+file)).status,404);
+  }
   const logoSize=()=>logo.locator('img').evaluate(img=>{
     const {width,height}=img.getBoundingClientRect();
     return [width,height];
@@ -406,6 +408,17 @@ try{
     assert.deepEqual(await readFile(join(resources,'applet.icns')),await readFile('assets/desktop-launcher.icns'));
     const openDesktop=()=>execFileSync('/bin/sh',['start.sh'],{env,cwd:resources,encoding:'utf8',timeout:10000}).trim();
     assert.equal(openDesktop(),url+'/');
+    if(Number.parseInt(osRelease(),10)>=22){
+      const launcher=join(bundle,'Contents','MacOS','SnapinLauncher');
+      assert.equal(execFileSync(launcher,['--check'],{env,encoding:'utf8',timeout:10000}).trim(),url+'/');
+      const config=JSON.parse(await readFile(join(resources,'board.json')));
+      assert.equal(config.codexCLI,env.BOARD_CODEX);
+      assert.equal(config.codexHome,env.CODEX_HOME);
+      assert.deepEqual(await readFile(join(resources,'Water.metal')),await readFile('src/backend/dock/Water.metal'));
+      const original=await readFile('assets/desktop-launcher.icns');
+      const png=await readFile(join(resources,'Icon.png'));
+      assert(png.length>1000&&original.includes(png));
+    }
     assert.equal((await state()).token,after.token);
     await rename(bundle,join(home,'removed.app'));
     await button.click();

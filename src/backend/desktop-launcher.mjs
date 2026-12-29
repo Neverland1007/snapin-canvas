@@ -1,7 +1,7 @@
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
-import {copyFile,lstat,mkdtemp,rename,rm,writeFile} from 'node:fs/promises';
-import {homedir} from 'node:os';
+import {chmod,copyFile,lstat,mkdir,mkdtemp,readFile,rename,rm,writeFile} from 'node:fs/promises';
+import {homedir,release} from 'node:os';
 import {dirname,isAbsolute,join} from 'node:path';
 
 const run=promisify(execFile);
@@ -21,7 +21,7 @@ async function teamPlugin(){
   return root;
 }
 
-// Static AppleScript only. Neither shell source nor paths come from HTTP.
+// Older Macs keep the static AppleScript launcher. Neither shell source nor paths come from HTTP.
 // osacompile provides a native applet on both Intel and Apple Silicon Macs.
 const script=`on run
   try
@@ -41,16 +41,46 @@ echo '请先安装 ChatGPT 桌面端或 Node.js。' >&2
 exit 1
 `;
 
+// Extract the original 1024px PNG, without re-encoding its color profile.
+function dockArt(icon){
+  for(let pos=8;pos+8<=icon.length;){
+    const size=icon.readUInt32BE(pos+4);
+    if(size<8||pos+size>icon.length)break;
+    if(icon.toString('ascii',pos,pos+4)==='ic10')return icon.subarray(pos+8,pos+size);
+    pos+=size;
+  }
+  throw Error('启动器图标缺少原图。');
+}
+
 async function build(app,config){
-  await tool('osacompile',['-o',app,'-e',script]);
   const dir=join(app,'Contents','Resources'),plist=join(app,'Contents','Info.plist');
   const id='local.snapin.canvas.'+(config.personal?'personal':'team');
-  await tool('plutil',['-insert','CFBundleIdentifier','-string',id,plist]);
-  await tool('plutil',['-insert','SnapinScope','-string',config.scope,plist]);
-  await tool('plutil',['-insert','SnapinPort','-integer',String(config.port),plist]);
-  await tool('plutil',['-remove','CFBundleIconName',plist]).catch(()=>{});
-  await rm(join(dir,'Assets.car'),{force:true});
+  // Darwin 22 is macOS 13. No compiler or developer tools needed on the user's Mac.
+  const native=Number.parseInt(release(),10)>=22;
+  if(native){
+    const bin=join(app,'Contents','MacOS','SnapinLauncher');
+    await mkdir(dirname(bin),{recursive:true});
+    await mkdir(dir);
+    await copyFile(new URL('./dock/SnapinLauncher',import.meta.url),bin);
+    await chmod(bin,0o755);
+    await copyFile(new URL('./dock/Water.metal',import.meta.url),join(dir,'Water.metal'));
+    await writeFile(plist,JSON.stringify({
+      CFBundleIdentifier:id,CFBundleExecutable:'SnapinLauncher',CFBundlePackageType:'APPL',
+      CFBundleName:config.personal?'Snapin Canvas':'Snapin Canvas 团队版',CFBundleIconFile:'applet.icns',
+      CFBundleVersion:'4',CFBundleShortVersionString:'1.3',LSMinimumSystemVersion:'13.0',
+      NSHighResolutionCapable:true,SnapinScope:config.scope,SnapinPort:config.port
+    }));
+    await tool('plutil',['-convert','xml1',plist]);
+  }else{
+    await tool('osacompile',['-o',app,'-e',script]);
+    await tool('plutil',['-insert','CFBundleIdentifier','-string',id,plist]);
+    await tool('plutil',['-insert','SnapinScope','-string',config.scope,plist]);
+    await tool('plutil',['-insert','SnapinPort','-integer',String(config.port),plist]);
+    await tool('plutil',['-remove','CFBundleIconName',plist]).catch(()=>{});
+    await rm(join(dir,'Assets.car'),{force:true});
+  }
   await copyFile(new URL('../../assets/desktop-launcher.icns',import.meta.url),join(dir,'applet.icns'));
+  if(native)await writeFile(join(dir,'Icon.png'),dockArt(await readFile(join(dir,'applet.icns'))));
   await copyFile(new URL('./desktop-open.mjs',import.meta.url),join(dir,'desktop-open.mjs'));
   await writeFile(join(dir,'board.json'),JSON.stringify(config),{mode:0o600});
   await writeFile(join(dir,'node-path'),process.execPath,{mode:0o600});
@@ -59,7 +89,7 @@ async function build(app,config){
   await tool('codesign',['--verify','--strict',app]);
 }
 
-export function desktopLauncher({scope,port,personal,projectDir,workspace}){
+export function desktopLauncher({scope,port,personal,projectDir,workspace,codexCLI,codexHome}){
   const desktop=join(homedir(),'Desktop');
   const name=personal?'Snapin Canvas.app':'Snapin Canvas 团队版.app';
   const target=join(desktop,name);
@@ -80,7 +110,7 @@ export function desktopLauncher({scope,port,personal,projectDir,workspace}){
   }
   async function install(){
     if(await installed())return;
-    const config={scope,port,personal,instance:process.env.BOARD_INSTANCE,codexHome:process.env.CODEX_HOME,
+    const config={scope,port,personal,instance:process.env.BOARD_INSTANCE,codexHome,codexCLI,
       folder:personal?process.cwd():dirname(projectDir),workspace,plugin:personal?undefined:await teamPlugin()};
     const tmp=await mkdtemp(join(desktop,'.snapin-'));
     try{

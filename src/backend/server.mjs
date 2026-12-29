@@ -1317,7 +1317,7 @@ const updates=teamUpdates({base,port,storageScope,storedProjects,
   closeEvents:()=>{for(const stream of imageSubscribers)stream.end();},
   busy:()=>busyWriter(writers)||clarificationSending.size||sunburst.busy()||largeImages.busy()||coach.busy()});
 const desktop=updates&&process.platform==='darwin'&&!memberMode?
-  desktopLauncher({scope:storageScope,port,personal:legacyPreferences,projectDir,workspace:boardFolder}):null;
+  desktopLauncher({scope:storageScope,port,personal:legacyPreferences,projectDir,workspace:boardFolder,codexCLI,codexHome}):null;
 // Session probes and token renewals are not board openings. A live update
 // replaces the worker too, but its own completion panel takes precedence.
 let startupPending=!updates?.session().attempt;

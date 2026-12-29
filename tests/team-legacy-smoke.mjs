@@ -6,7 +6,7 @@ import {generateKeyPairSync} from 'node:crypto';
 import {once} from 'node:events';
 import {copyFile,mkdir,mkdtemp,realpath,readFile,rm,writeFile} from 'node:fs/promises';
 import {createServer} from 'node:http';
-import {tmpdir} from 'node:os';
+import {tmpdir,release as osRelease} from 'node:os';
 import {dirname,join,resolve} from 'node:path';
 import {setTimeout as pause} from 'node:timers/promises';
 import {chromium} from 'playwright-core';
@@ -50,6 +50,7 @@ try{
   const base='http://127.0.0.1:'+await listen(feed)+'/';
   app=await build({out:home,key,version:'0.8.1',feed:base+'stable.json',base,notes:['更新连接优化']});
   execFileSync('unzip',['-q',join(home,fixName+'.zip'),'-d',dirname(fix)]);
+  await mkdir(join(home,'Desktop'));
   const env={PATH:process.env.PATH,HOME:home,CODEX_HOME:codex,BOARD_CODEX:'/usr/bin/false',
     BOARD_NO_OPEN:'1',BOARD_PERSONAL_UPDATES:'1',CANVAS_TEAM_DATA_DIR:join(home,'team-data')};
   const unzip=(archive,name)=>execFileSync('unzip',['-p',archive,'Snapin-Canvas-Team-0.8.0/plugins/project-canvas/'+name],{maxBuffer:64*1024*1024});
@@ -68,6 +69,12 @@ try{
     scripts+'distribution.mjs',scripts+'supervisor.mjs',...['fox','sketch','hat','drawing','meadow','plush','poster'].map(s=>'assets/'+s+'.jpg')]){
     await mkdir(dirname(join(personal,f)),{recursive:true});
     await copyFile(join(source,f),join(personal,f));
+  }
+  // Already-repaired personal launchers import the network helper. Original v0.8.0 copies do not.
+  const network=scripts+'update-network.mjs';
+  const alreadyRepaired=(await readFile(join(personal,scripts,'distribution.mjs'),'utf8')).includes('./update-network.mjs');
+  if(alreadyRepaired){
+    await copyFile(join(source,network),join(personal,network));
   }
   const profile=boardStorage(personal,{},home);
   const root=join(home,'Library/Application Support/Snapin Canvas/PersonalUpdates',profile.storageScope);
@@ -112,8 +119,8 @@ try{
       const repair=()=>solo?
         execFileSync(process.execPath,['repair.mjs','--personal',personal],{cwd:fix,env,encoding:'utf8'}):
         execFileSync(join(fix,'修复团队版更新.command'),[],{cwd:fix,env,encoding:'utf8'});
-      assert.match(repair(),/已修复更新连接/);
-      assert.match(repair(),/已修复/);
+      assert.match(repair(),solo&&alreadyRepaired?/此启动器已修复/:/已修复更新连接/);
+      assert.match(repair(),/此启动器已修复/);
       assert.equal((await state()).token,before.token);
       assert.deepEqual(await readFile(path),saved);
       assert.deepEqual(await json(cfg),fixture);
@@ -139,6 +146,23 @@ try{
     assert.equal(after.storageScope,before.storageScope);
     assert.equal(page.url(),href);
     assert.equal((await json(path)).board.prompt,draft);
+    if(process.platform==='darwin'&&Number.parseInt(osRelease(),10)>=22){
+      const result=await fetch(url+'/api/desktop-install',{method:'POST',
+        headers:{origin:url,'x-board-token':after.token,'content-type':'application/json'},body:'{}'});
+      assert.deepEqual(await result.json(),{installed:true});
+      const app=join(home,'Desktop',solo?'Snapin Canvas.app':'Snapin Canvas 团队版.app');
+      execFileSync('/usr/bin/codesign',['--verify','--strict',app]);
+      const config=await json(join(app,'Contents/Resources/board.json'));
+      assert.equal(config.personal,solo);
+      assert.equal(config.scope,before.storageScope);
+      assert.equal(config.codexHome,codex);
+      assert.equal(config.codexCLI,env.BOARD_CODEX);
+      const executable=join(app,'Contents/MacOS/SnapinLauncher');
+      const address=execFileSync(executable,['--check'],{env,encoding:'utf8',timeout:10000}).trim();
+      assert.equal(address,url+'/');
+      assert.equal((await state()).token,after.token);
+      console.log('PASS',name,'native Dock launcher and original board identity');
+    }
     // The new UI also retries one legacy fetch failure on an untouched launcher.
     version=app.bootstrap;
     failures=1;
