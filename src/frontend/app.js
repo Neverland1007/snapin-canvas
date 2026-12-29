@@ -1,4 +1,5 @@
 import {mountComposerTools} from '../components/composer-tools.js';
+import {playStartupMotion} from './startup-motion.js';
 import {mountSunburst} from './sunburst.js';
 import {mountImageLens} from './image-lens.js';
 import {mountPinterestPanel} from '../integrations/pinterest-panel.js';
@@ -87,9 +88,11 @@ function rememberImageSizes(sizes){
 }
 let sharedPrompts={revision:-1,entries:[],categories:[]},promptRead=null;
 pageUrl.searchParams.delete('pinterestSession');
+let cancelStartup;
 try{
   const requested=pageUrl.searchParams.get('project');
-  const {memberMode,legacyPreferences}=await connectBoard();
+  const {memberMode,legacyPreferences,startupMotion}=await connectBoard({opening:window.top===window&&!document.hidden});
+  if(startupMotion)cancelStartup=playStartupMotion();
   const teamBuild=managedBoard||memberMode||document.documentElement.dataset.canvasBuild==='team';
   preferencePrefix=legacyPreferences&&!teamBuild?'':storageScope+'.';
   const migrated=teamBuild?null:await migrateProjects(requested);
@@ -107,7 +110,9 @@ try{
   rememberImageSizes(loaded.imageSizes);
   if(unavailable)$('boardLoad').dataset.missing='true';
   $('boardLoad').hidden=true;
+  cancelStartup=undefined;
 }catch(error){
+  cancelStartup?.();
   $('boardLoadText').textContent='工程读取失败。'+error.message;
   $('boardRetry').hidden=false;
   $('boardRetry').onclick=()=>location.reload();
@@ -246,8 +251,8 @@ function resolveReference({id,index}){
 }
 function selection(){return state.selected.map(resolveReference).filter(Boolean);}
 // Never retry an old tab's save, upload or rating against a different member.
-async function connectBoard(){
-  const response=await fetch('/api/session');
+async function connectBoard({opening=false}={}){
+  const response=await fetch('/api/session',opening?{headers:{'X-Board-Open':'1'}}:undefined);
   if(!response.ok)throw Error('本地服务未连接');
   const info=await response.json();
   const scope=info.storageScope||'';

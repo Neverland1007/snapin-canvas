@@ -4,6 +4,10 @@
 [hidden]{display:none!important}.sr{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
 body { --board: #0d0d0d; --frame: #151515; --node: #1b1b1b; --chrome: #222; --rule: #303030; --caption: #939393; --bright: #eee; background:var(--board) }
 #boardLoad{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;gap:12px;padding:24px;background:var(--board);color:var(--bright);z-index:20}
+/* Keep the initial dark frame clean while the session request resolves. */
+#boardLoadText:has(+ #boardRetry[hidden]){animation:boardLoadHint .45s step-end}
+@keyframes boardLoadHint{from{visibility:hidden}to{visibility:visible}}
+#startupMotion{position:fixed;inset:0;z-index:21;width:100%;height:100%;object-fit:cover;background:var(--board);cursor:pointer}
 #boardRetry{padding:6px 12px;border-radius:8px;background:var(--chrome);color:var(--bright)}
 body{--board-header-height:60px;--board-header-control:40px}
 header {height:var(--board-header-height);padding:0 38px 0 24px;display:flex;align-items:center;justify-content:space-between;position:absolute;inset:0 0 auto;z-index:7;background:transparent;pointer-events:none}

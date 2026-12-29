@@ -94,12 +94,16 @@ async function storeArtifact(data,ext){
 }
 async function serveArtifact(req,res,name,preview){
   if(!name)throw Error('文件编号无效');
-  const file=path.join(artifactDir,name),{size}=await fs.stat(file);
+  const file=path.join(artifactDir,name);
   const ext=path.extname(name).slice(1);
   const contentType=artifactContentType(ext,preview);
   const headers={'Content-Type':contentType||(ext==='zip'?'application/zip':'application/octet-stream'),'Accept-Ranges':'bytes',
     'Content-Security-Policy':"sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:",'X-Content-Type-Options':'nosniff'};
   if(!contentType)headers['Content-Disposition']='attachment';
+  return serveRange(req,res,file,headers);
+}
+async function serveRange(req,res,file,headers){
+  const {size}=await fs.stat(file);
   let start=0,end=size-1,status=200;
   if(req.headers.range){
     const m=/^bytes=(\d*)-(\d*)$/.exec(req.headers.range);
@@ -218,7 +222,7 @@ const pages = new Map([
 ]);
 // Only these modules are served to browsers. Keep prior URLs for open tabs.
 const browserModules = new Set([
-  'src/frontend/team-updates.js','src/frontend/update-motion.js','src/frontend/image-lens.js','src/frontend/image-gallery.js',
+  'src/frontend/startup-motion.js','src/frontend/team-updates.js','src/frontend/update-motion.js','src/frontend/image-lens.js','src/frontend/image-gallery.js',
   'src/frontend/app.js', 'src/frontend/projects.js', 'src/frontend/prompt-library.js','src/frontend/sunburst.js',
   'src/components/plug-connect.js', 'src/components/composer-tools.js', 'src/components/skill-picker.js',
   'src/components/file-types.mjs', 'src/components/prompt-data.mjs', 'src/components/project-cover.mjs', 'src/components/project-assets.mjs',
@@ -1314,6 +1318,9 @@ const updates=teamUpdates({base,port,storageScope,storedProjects,
   busy:()=>busyWriter(writers)||clarificationSending.size||sunburst.busy()||largeImages.busy()||coach.busy()});
 const desktop=updates&&process.platform==='darwin'&&!memberMode?
   desktopLauncher({scope:storageScope,port,personal:legacyPreferences,projectDir,workspace:boardFolder}):null;
+// Session probes and token renewals are not board openings. A live update
+// replaces the worker too, but its own completion panel takes precedence.
+let startupPending=!updates?.session().attempt;
 const server=http.createServer(async(req,res)=>{
   let release;
   const json=(data,status=200)=>{res.writeHead(status,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end(JSON.stringify(data));};
@@ -1331,7 +1338,14 @@ const server=http.createServer(async(req,res)=>{
       res.on('close',()=>imageSubscribers.delete(res));
       return;
     }
-    if(req.method==='GET' && url.pathname==='/api/session') return json({token,storageScope,memberMode,legacyPreferences,...(process.env.BOARD_INSTANCE?{instance:process.env.BOARD_INSTANCE}:{}),...updates?.session(),...(desktop?{desktopLauncher:true}:{})});
+    if(req.method==='GET' && url.pathname==='/api/session'){
+      const info={token,storageScope,memberMode,legacyPreferences,...(process.env.BOARD_INSTANCE?{instance:process.env.BOARD_INSTANCE}:{}),...updates?.session(),...(desktop?{desktopLauncher:true}:{})};
+      if(startupPending&&req.headers['x-board-open']==='1'){
+        startupPending=false;
+        info.startupMotion=true;
+      }
+      return json(info);
+    }
     if(req.method==='GET' && url.pathname==='/api/version') return json(await canvasVersion());
     if(req.method==='POST' && url.pathname.startsWith('/api/')){
       if(req.headers['x-board-token']!==token) return json({error:'请刷新页面重新连接'},403);
@@ -1604,6 +1618,11 @@ const server=http.createServer(async(req,res)=>{
       if(redirect){
         res.writeHead(302,{Location:'/'+redirect+url.search,'Cache-Control':'no-cache'});
         return res.end();
+      }
+      if(/^assets\/startup-(?:wide|narrow)\.mp4$/.test(relative)){
+        return await serveRange(req,res,path.join(base,relative),{
+          'Content-Type':'video/mp4','Accept-Ranges':'bytes','Cache-Control':'private, no-cache','X-Content-Type-Options':'nosniff'
+        });
       }
       if(pages.has(relative))file=path.join(base,pages.get(relative));
       else if(/^assets\/update-(?:new\.svg|orbit\.(?:js|webp))$/.test(relative))file=path.join(base,relative);
